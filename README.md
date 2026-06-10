@@ -64,7 +64,31 @@ docker ps
 docker compose up -d --build
 ```
 
+## Windows（Docker Desktop）での簡単起動・停止
+
+ターミナルやDockerの知識がなくても、ファイルをダブルクリックするだけで使えます。
+あらかじめ [Docker Desktop](https://www.docker.com/products/docker-desktop/) をインストールしておいてください。
+
+*   **起動**: `start.bat` をダブルクリック
+    1. Docker Desktop が起動しているか確認（起動していなければ自動で立ち上げて待機）
+    2. `git pull` で最新バージョンを取得（gitが無い場合は自動でスキップ）
+    3. コンテナをビルド・起動
+    4. ブラウザで `http://localhost:8000` を自動で開く
+*   **停止**: `stop.bat` をダブルクリック
+    *   コンテナを停止します（`docker compose down` 相当）
+
+> いずれもウィンドウに進捗が日本語で表示されます。エラー時はメッセージを確認してください。
+
 ## 使い方
+
+### 論文テンプレート（RSJ）
+
+日本ロボット学会誌（JRSJ）の公式LaTeXテンプレートを `templates/RSJ/` に同梱しています。
+`templates/RSJ/template.tex` を開いて `Compile` を押すだけで使えます（自分の論文として書くときはコピーして編集してください）。
+使い方の詳細は `templates/RSJ/README.md` と公式解説 `templates/RSJ/howtouse.pdf` を参照してください。
+
+> RSJの `jrsj.cls` は (u)pLaTeX 専用クラスのため、`\documentclass{jrsj}` を検出すると
+> このエディタが自動で **uplatex + dvipdfmx** に切り替えてコンパイルします（エンジンを意識する必要はありません）。
 
 ### 画面構成
 *   **左側**: ファイルエクスプローラー。作業ディレクトリ内のファイル一覧が表示
@@ -93,7 +117,7 @@ docker compose down
 
 ## 今後実装したい機能・欲しい機能
 
-- [ ] RSJ,SI論文テンプレート対応 <br>
+- [x] RSJ論文テンプレート対応（SI論文は今後） <br>
 - [x] 文字検索し置換 <br>
 - [x] 表示しているoutlineをクリックしてセクションに飛ぶ <br>
 - [x] 表示logのコピペ <br>
@@ -103,5 +127,6 @@ docker compose down
 - [x] ファイルタブを閉じるようにする<br>
 - [x] セーブとコンパイルのボタン配色 <br>
 - [x] コンパイル中とコンパイルボタンの色
-- [ ] Windows向けの簡単起動スクリプト対応（Docker Desktop確認、起動、ブラウザ表示） <br>
-- [ ] Windows向けの停止スクリプト対応 <br>
+- [x] Windows向けの簡単起動スクリプト対応（Docker Desktop確認、起動、ブラウザ表示） <br>
+- [x] Windows向けの停止スクリプト対応 <br>
+- [ ] SI（計測自動制御学会）論文テンプレート対応 <br>

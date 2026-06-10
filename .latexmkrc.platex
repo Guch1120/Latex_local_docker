@@ -1,0 +1,10 @@
+# (u)pLaTeX + dvipdfmx 用の latexmk 設定
+# jrsj.cls (RSJ 論文誌) など pLaTeX2e 専用のクラスをコンパイルするときに使う。
+# 通常の jlreq などは既定の .latexmkrc (lualatex) を使用する。
+$latex     = 'uplatex %O -synctex=1 -interaction=nonstopmode %S';
+$bibtex    = 'upbibtex %O %S';
+$biber     = 'biber %O %S';
+$makeindex = 'upmendex %O %S';
+$dvipdf    = 'dvipdfmx %O -o %D %S';
+$pdf_mode  = 3;   # latex -> dvi -> (dvipdfmx) -> pdf
+$max_repeat = 5;

@@ -193,17 +193,42 @@ async def upload_file(file: UploadFile = File(...), directory: str = Form(".")):
 class CompileRequest(BaseModel):
     filename: str = "main.tex"
 
+
+# pLaTeX2e 専用クラス（lualatex では組版できず uplatex+dvipdfmx が必要なもの）。
+# 該当する \documentclass を検出したら platex 用の latexmkrc に切り替える。
+PLATEX_CLASS_RE = re.compile(
+    r"\\documentclass(?:\[[^\]]*\])?\s*\{\s*"
+    r"(jrsj|jsarticle|jsbook|jsreport|jarticle|jbook|jreport|"
+    r"tarticle|tbook|treport|jspf|ujarticle|ujbook|ujreport)\s*\}"
+)
+
+
+def select_latexmkrc(tex_full_path: str) -> str:
+    """対象 .tex の documentclass を見て使用する latexmkrc を決める。"""
+    platex_rc = os.path.abspath(".latexmkrc.platex")
+    default_rc = os.path.abspath(".latexmkrc")
+    try:
+        with open(tex_full_path, "r", encoding="utf-8", errors="ignore") as f:
+            head = f.read(8192)
+    except Exception:
+        head = ""
+    if os.path.exists(platex_rc) and PLATEX_CLASS_RE.search(head):
+        return platex_rc
+    return default_rc
+
+
 @app.post("/api/compile")
 def compile_latex(request: CompileRequest = Body(...)):
     """Compile specific tex file using latexmk."""
     target_file = request.filename
     if not target_file.endswith('.tex'):
         raise HTTPException(status_code=400, detail="Only .tex files can be compiled")
-    resolve_project_path(target_file)
-    
+    target_full_path = resolve_project_path(target_file)
+
     try:
         # -cd により対象 .tex のディレクトリ基準で画像や \input を解決する。
-        latexmkrc_path = os.path.abspath(".latexmkrc")
+        # documentclass に応じて lualatex / uplatex の設定を切り替える。
+        latexmkrc_path = select_latexmkrc(target_full_path)
         cmd = ["latexmk", "-pdfdvi", "-synctex=1", "-cd", "-g", "-f", "-interaction=nonstopmode"]
         if os.path.exists(latexmkrc_path):
             cmd.extend(["-r", latexmkrc_path])
