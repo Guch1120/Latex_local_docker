@@ -6,6 +6,11 @@ let searchMarks = [];
 let searchMatches = [];
 let currentSearchIndex = -1;
 let resizer, editorContainer, previewContainer;
+const expandedFolderStorageKey = 'latex_expanded_folders';
+const lastFileStorageKey = 'latex_last_open_file';
+const openTabsStorageKey = 'latex_open_tabs';
+let expandedFolders = loadExpandedFolders();
+let openTabs = loadOpenTabs();
 
 document.addEventListener('DOMContentLoaded', () => {
     updateMainFileLabel();
@@ -44,6 +49,56 @@ function toggleSidebar() {
     }, 220);
 }
 
+function loadExpandedFolders() {
+    try {
+        const stored = JSON.parse(localStorage.getItem(expandedFolderStorageKey) || '[]');
+        if (Array.isArray(stored)) {
+            return new Set(stored.filter(path => typeof path === 'string'));
+        }
+    } catch (e) {
+        console.warn('Failed to restore expanded folders:', e);
+    }
+    return new Set();
+}
+
+function saveExpandedFolders() {
+    localStorage.setItem(expandedFolderStorageKey, JSON.stringify([...expandedFolders]));
+}
+
+function setFolderExpanded(path, isExpanded) {
+    if (isExpanded) {
+        expandedFolders.add(path);
+    } else {
+        expandedFolders.delete(path);
+    }
+    saveExpandedFolders();
+}
+
+function loadOpenTabs() {
+    try {
+        const stored = JSON.parse(localStorage.getItem(openTabsStorageKey) || '[]');
+        if (Array.isArray(stored)) {
+            return stored.filter(path => typeof path === 'string');
+        }
+    } catch (e) {
+        console.warn('Failed to restore open tabs:', e);
+    }
+    return [];
+}
+
+function saveOpenTabs() {
+    localStorage.setItem(openTabsStorageKey, JSON.stringify(openTabs));
+}
+
+function rememberOpenFile(path) {
+    localStorage.setItem(lastFileStorageKey, path);
+    if (!openTabs.includes(path)) {
+        openTabs.push(path);
+    }
+    saveOpenTabs();
+    renderOpenTabs();
+}
+
 window.onload = () => {
     editorContainer = document.querySelector('.editor-container');
     previewContainer = document.querySelector('.preview-container');
@@ -67,6 +122,9 @@ window.onload = () => {
     editor.on('change', () => {
         if (!currentFilePath) return;
         updateOutline();
+        if (isMarkdownFile(currentFilePath)) {
+            renderMarkdownPreview(editor.getValue());
+        }
         markCompileStale();
         const btn = document.getElementById('save-btn');
         if (!btn.innerHTML.includes('*')) {
@@ -89,6 +147,8 @@ window.onload = () => {
             saveFile(true);
         }
     });
+    renderOpenTabs();
+    restoreLastOpenFile();
 };
 function updateMainFileLabel() {
     const label = document.getElementById('main-file-label');
@@ -128,11 +188,11 @@ async function loadFiles() {
     const list = document.getElementById('file-list');
     list.innerHTML = '';
 
-    const showHidden = document.getElementById('show-hidden-files').checked;
+    const showAllFiles = document.getElementById('show-hidden-files').checked;
     const tree = {};
     files.forEach(path => {
         const isHidden = path.startsWith('.') || path.includes('/.');
-        if (!showHidden && isHidden) return;
+        if (!showAllFiles && (isHidden || !isProjectFile(path))) return;
 
         const parts = path.split('/');
         let currentLevel = tree;
@@ -146,6 +206,18 @@ async function loadFiles() {
     });
 
     renderTree(tree, list, "");
+}
+
+function isProjectFile(path) {
+    return /\.(tex|bib|md|markdown|pdf|png|jpe?g|gif|webp|svg)$/i.test(path);
+}
+
+function isMarkdownFile(path) {
+    return /\.(md|markdown)$/i.test(path);
+}
+
+function isEditableFile(path) {
+    return /\.(tex|bib|md|markdown)$/i.test(path);
 }
 
 function renderTree(node, container, prefix) {
@@ -167,15 +239,18 @@ function renderTree(node, container, prefix) {
 
         if (isDir) {
             contentDiv.innerHTML = `<span class="caret"></span> <span class="icon"><i class="fas fa-folder"></i></span> ${key}`;
+            contentDiv.dataset.path = fullPath;
             contentDiv.onclick = function () {
                 const caret = this.querySelector('.caret');
                 caret.classList.toggle('caret-down');
                 const ul = this.parentElement.querySelector('ul');
+                const isExpanded = caret.classList.contains('caret-down');
                 if (ul) {
-                    ul.style.display = ul.style.display === 'block' ? 'none' : 'block';
+                    ul.style.display = isExpanded ? 'block' : 'none';
                 }
+                setFolderExpanded(fullPath, isExpanded);
                 const folderIcon = this.querySelector('.icon i');
-                if (caret.classList.contains('caret-down')) {
+                if (isExpanded) {
                     folderIcon.className = 'fas fa-folder-open';
                 } else {
                     folderIcon.className = 'fas fa-folder';
@@ -189,6 +264,11 @@ function renderTree(node, container, prefix) {
             li.appendChild(contentDiv);
             const ul = document.createElement('ul');
             renderTree(node[key], ul, fullPath);
+            if (expandedFolders.has(fullPath)) {
+                ul.style.display = 'block';
+                contentDiv.querySelector('.caret').classList.add('caret-down');
+                contentDiv.querySelector('.icon i').className = 'fas fa-folder-open';
+            }
             li.appendChild(ul);
         } else {
             let iconClass = 'far fa-file';
@@ -201,6 +281,9 @@ function renderTree(node, container, prefix) {
             } else if (key.endsWith('.bib')) {
                 iconClass = 'fas fa-book';
                 extraClass = 'bib-file';
+            } else if (isMarkdownFile(key)) {
+                iconClass = 'fab fa-markdown';
+                extraClass = 'markdown-file';
             } else if (isImageFile(key)) {
                 iconClass = 'far fa-file-image';
                 extraClass = 'image-file';
@@ -229,10 +312,210 @@ function renderTree(node, container, prefix) {
     });
 }
 function expandToPath(path) {
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) {
+        expandedFolders.add(parts.slice(0, i).join('/'));
+    }
+    saveExpandedFolders();
+}
+
+function renderOpenTabs() {
+    const tabsEl = document.getElementById('open-tabs');
+    if (!tabsEl) return;
+    tabsEl.innerHTML = '';
+
+    openTabs.forEach(path => {
+        const tab = document.createElement('button');
+        tab.className = `open-tab${path === currentFilePath ? ' active' : ''}`;
+        tab.title = path;
+        tab.onclick = () => openFile(path);
+
+        const icon = document.createElement('i');
+        icon.className = getFileIconClass(path);
+        const label = document.createElement('span');
+        label.textContent = path.split('/').pop();
+
+        const close = document.createElement('span');
+        close.className = 'tab-close';
+        close.textContent = '×';
+        close.title = 'Close Tab';
+        close.onclick = (event) => {
+            event.stopPropagation();
+            closeTab(path);
+        };
+
+        tab.appendChild(icon);
+        tab.appendChild(label);
+        tab.appendChild(close);
+        tabsEl.appendChild(tab);
+    });
+}
+
+function closeTab(path) {
+    openTabs = openTabs.filter(tabPath => tabPath !== path);
+    saveOpenTabs();
+    if (currentFilePath === path) {
+        currentFilePath = null;
+        const nextPath = openTabs[openTabs.length - 1];
+        if (nextPath) {
+            openFile(nextPath);
+            return;
+        }
+        localStorage.removeItem(lastFileStorageKey);
+        editor.setValue('');
+        editor.markClean();
+        document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
+        document.getElementById('current-file').title = 'No file selected';
+        setPreviewMode('pdf');
+        document.getElementById('pdf-preview').src = '';
+        resetSaveButton();
+        setCompileButtonState('idle');
+    }
+    renderOpenTabs();
+}
+
+async function restoreLastOpenFile() {
+    const lastPath = localStorage.getItem(lastFileStorageKey);
+    if (!lastPath) return;
+    try {
+        const res = await fetch('/api/files');
+        if (!res.ok) return;
+        const files = await res.json();
+        openTabs = openTabs.filter(path => files.includes(path));
+        saveOpenTabs();
+        renderOpenTabs();
+        if (files.includes(lastPath)) {
+            await loadFiles();
+            await openFile(lastPath);
+        } else {
+            localStorage.removeItem(lastFileStorageKey);
+        }
+    } catch (e) {
+        console.warn('Failed to restore last open file:', e);
+    }
+}
+
+function getFileIconClass(path) {
+    const lower = path.toLowerCase();
+    if (lower.endsWith('.tex')) return 'far fa-file-alt';
+    if (lower.endsWith('.pdf')) return 'far fa-file-pdf';
+    if (lower.endsWith('.bib')) return 'fas fa-book';
+    if (isMarkdownFile(lower)) return 'fab fa-markdown';
+    if (isImageFile(lower)) return 'far fa-file-image';
+    if (lower.endsWith('.sty') || lower.endsWith('.cls')) return 'fas fa-cog';
+    return 'far fa-file';
+}
+
+function setPreviewMode(mode) {
+    const pdfPreview = document.getElementById('pdf-preview');
+    const markdownPreview = document.getElementById('markdown-preview');
+    if (!pdfPreview || !markdownPreview) return;
+    pdfPreview.style.display = mode === 'markdown' ? 'none' : 'block';
+    markdownPreview.style.display = mode === 'markdown' ? 'block' : 'none';
+}
+
+function renderMarkdownPreview(markdown) {
+    const preview = document.getElementById('markdown-preview');
+    if (!preview) return;
+    preview.innerHTML = markdownToHtml(markdown);
+}
+
+function markdownToHtml(markdown) {
+    const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+    const html = [];
+    let inCode = false;
+    let inList = false;
+    let paragraph = [];
+
+    const flushParagraph = () => {
+        if (!paragraph.length) return;
+        html.push(`<p>${renderInlineMarkdown(paragraph.join(' '))}</p>`);
+        paragraph = [];
+    };
+    const closeList = () => {
+        if (!inList) return;
+        html.push('</ul>');
+        inList = false;
+    };
+
+    lines.forEach(line => {
+        if (line.trim().startsWith('```')) {
+            flushParagraph();
+            closeList();
+            if (inCode) {
+                html.push('</code></pre>');
+                inCode = false;
+            } else {
+                html.push('<pre><code>');
+                inCode = true;
+            }
+            return;
+        }
+
+        if (inCode) {
+            html.push(escapeHtml(line) + '\n');
+            return;
+        }
+
+        const trimmed = line.trim();
+        if (!trimmed) {
+            flushParagraph();
+            closeList();
+            return;
+        }
+
+        const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+        if (heading) {
+            flushParagraph();
+            closeList();
+            const level = heading[1].length;
+            html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+            return;
+        }
+
+        const listItem = trimmed.match(/^[-*]\s+(.+)$/);
+        if (listItem) {
+            flushParagraph();
+            if (!inList) {
+                html.push('<ul>');
+                inList = true;
+            }
+            html.push(`<li>${renderInlineMarkdown(listItem[1])}</li>`);
+            return;
+        }
+
+        paragraph.push(trimmed);
+    });
+
+    flushParagraph();
+    closeList();
+    if (inCode) {
+        html.push('</code></pre>');
+    }
+    return html.join('\n');
+}
+
+function renderInlineMarkdown(text) {
+    return escapeHtml(text)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+function escapeHtml(text) {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 async function openFile(path) {
-    if (currentFilePath === path) return;
+    if (currentFilePath === path) {
+        renderOpenTabs();
+        return;
+    }
 
     if (isImageFile(path)) {
         editor.setValue("--- Image Preview ---");
@@ -242,7 +525,9 @@ async function openFile(path) {
         currentFileEl.innerHTML = `<i class="far fa-file-image"></i> <span>${path}</span>`;
         currentFileEl.title = path;
 
+        setPreviewMode('pdf');
         document.getElementById('pdf-preview').src = `/api/raw/${encodeFilePath(path)}?t=${new Date().getTime()}`;
+        rememberOpenFile(path);
         updateActiveFileInTree(path);
         updateButtonStates(path);
         resetSaveButton();
@@ -258,7 +543,9 @@ async function openFile(path) {
         currentFileEl.innerHTML = `<i class="far fa-file-pdf"></i> <span>${path}</span>`;
         currentFileEl.title = path;
 
+        setPreviewMode('pdf');
         document.getElementById('pdf-preview').src = `/pdf?file=${encodeURIComponent(path)}&t=${new Date().getTime()}`;
+        rememberOpenFile(path);
         updateButtonStates(path);
         updateActiveFileInTree(path);
         resetSaveButton();
@@ -274,8 +561,15 @@ async function openFile(path) {
         editor.markClean();
         currentFilePath = path;
         const currentFileEl = document.getElementById('current-file');
-        currentFileEl.innerHTML = `<i class="far fa-file-alt"></i> <span>${path}</span>`;
+        currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
         currentFileEl.title = path;
+        if (isMarkdownFile(path)) {
+            setPreviewMode('markdown');
+            renderMarkdownPreview(data.content);
+        } else {
+            setPreviewMode('pdf');
+        }
+        rememberOpenFile(path);
         updateActiveFileInTree(path);
         resetSaveButton();
         setCompileButtonState(path.endsWith('.tex') ? 'idle' : 'idle');
@@ -296,9 +590,18 @@ function updateActiveFileInTree(path) {
                 parentUl.style.display = 'block';
                 if (parentUl.parentElement && parentUl.parentElement.querySelector('.caret')) {
                     parentUl.parentElement.querySelector('.caret').classList.add('caret-down');
+                    const folderItem = parentUl.parentElement.querySelector('.file-item');
+                    const folderIcon = parentUl.parentElement.querySelector('.icon i');
+                    if (folderItem?.dataset.path) {
+                        expandedFolders.add(folderItem.dataset.path);
+                    }
+                    if (folderIcon) {
+                        folderIcon.className = 'fas fa-folder-open';
+                    }
                 }
                 parentUl = parentUl.parentElement.parentElement;
             }
+            saveExpandedFolders();
         }
     });
 }
@@ -387,6 +690,23 @@ function updateButtonStates(path) {
             setMainBtn.style.cursor = 'not-allowed';
             setMainBtn.title = "プレビューファイルはメインに設定できません";
         }
+    } else if (isMarkdownFile(path)) {
+        actionButtons.forEach(btn => {
+            const isAllowed = btn.id === 'save-btn' || btn.id === 'log-btn' || btn.innerText.includes('Search');
+            if (!btn.getAttribute('data-original-title')) {
+                btn.setAttribute('data-original-title', btn.title);
+            }
+            btn.disabled = !isAllowed;
+            btn.style.opacity = isAllowed ? '1' : '0.4';
+            btn.style.cursor = isAllowed ? 'pointer' : 'not-allowed';
+            btn.title = isAllowed ? (btn.getAttribute('data-original-title') || btn.title) : "Markdownファイルでは使用できません";
+        });
+        if (setMainBtn) {
+            setMainBtn.disabled = true;
+            setMainBtn.style.opacity = '0.4';
+            setMainBtn.style.cursor = 'not-allowed';
+            setMainBtn.title = "Markdownファイルはメインに設定できません";
+        }
     }
     else {
         actionButtons.forEach(btn => {
@@ -458,7 +778,7 @@ function initResizer() {
 
 async function saveFile(silent = false) {
     if (!currentFilePath) return;
-    if (!currentFilePath.endsWith('.tex') && !currentFilePath.endsWith('.bib')) {
+    if (!isEditableFile(currentFilePath)) {
         console.warn(`Skipping save for non-editable file: ${currentFilePath}`);
         return;
     }
@@ -470,7 +790,7 @@ async function saveFile(silent = false) {
     });
     if (res.ok) {
         editor.markClean();
-        if (document.getElementById('auto-compile-check').checked && !isCompiling) {
+        if (currentFilePath.endsWith('.tex') && document.getElementById('auto-compile-check').checked && !isCompiling) {
             compileLatex();
         }
 
@@ -778,14 +1098,21 @@ async function deleteCurrentFile() {
     });
 
     if (res.ok) {
+        openTabs = openTabs.filter(path => path !== currentFilePath);
+        saveOpenTabs();
+        if (localStorage.getItem(lastFileStorageKey) === currentFilePath) {
+            localStorage.removeItem(lastFileStorageKey);
+        }
         currentFilePath = null;
         editor.setValue('');
         editor.markClean();
         document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
         document.getElementById('current-file').title = 'No file selected';
+        setPreviewMode('pdf');
         document.getElementById('pdf-preview').src = '';
         resetSaveButton();
         setCompileButtonState('idle');
+        renderOpenTabs();
         await loadFiles();
         updateOutline();
     } else {
@@ -816,6 +1143,11 @@ async function renameCurrentFile() {
             mainFilePath = renamedPath;
             localStorage.setItem('latex_main_file', mainFilePath);
             updateMainFileLabel();
+        }
+        openTabs = openTabs.map(path => path === currentFilePath ? renamedPath : path);
+        saveOpenTabs();
+        if (localStorage.getItem(lastFileStorageKey) === currentFilePath) {
+            localStorage.setItem(lastFileStorageKey, renamedPath);
         }
         currentFilePath = null;
         await loadFiles();

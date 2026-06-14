@@ -1,1 +1,28 @@
 __pycache__
+
+# LaTeX の中間生成物
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.dvi
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+
+# テンプレートをコンパイルしたときの PDF 生成物
+templates/RSJ/template.pdf
+templates/RSJ/split_template/main.pdf
+*.log
+*.fls
+*.fdb_latexmk
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.dvi
+*.run.xml

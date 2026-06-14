@@ -48,7 +48,7 @@
                 <div style="margin-bottom: 5px; font-size: 11px; color: var(--text-muted); padding: 0 8px;">
                     <label style="display: flex; align-items: center; gap: 4px;">
                         <input type="checkbox" id="show-hidden-files" onchange="loadFiles()">
-                        Show Hidden
+                        Show All
                     </label>
                 </div>
                 <input type="file" id="file-upload" style="display: none;" onchange="uploadFile(this)">
@@ -118,6 +118,8 @@
                 </div>
             </div>
 
+            <div id="open-tabs" class="open-tabs"></div>
+
             <div id="search-panel" class="search-panel" style="display: none;">
                 <input id="search-input" type="text" placeholder="Search" oninput="runSearch()">
                 <input id="replace-input" type="text" placeholder="Replace">
@@ -156,6 +158,7 @@
 
                 <div class="preview-container">
             <iframe id="pdf-preview" src=""></iframe>
+            <div id="markdown-preview" class="markdown-preview" style="display: none;"></div>
         </div>
     </div>
 

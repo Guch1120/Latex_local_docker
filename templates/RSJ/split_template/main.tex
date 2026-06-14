@@ -1,0 +1,66 @@
+%%% RSJ 論文用の分割テンプレート
+%%% このファイルは全体の設定と読み込み順だけを管理します．
+%%% 本文は sections/ 以下の各ファイルに分けて書きます．
+
+% 親ディレクトリにある jrsj.cls を見つけるための設定です．
+\makeatletter
+\def\input@path{{../}}
+\makeatother
+
+\documentclass[paper]{jrsj}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage[dvipdfmx]{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+% 親ディレクトリにある rsjarrow.pdf などを見つけるための設定です．
+\graphicspath{{../}{figures/}}
+
+%% 論文の種類を記入（学術・技術論文 / 学術論文 / 討論など）
+\typeofpaper{学術・技術論文}
+
+%% 発行年・巻数・号数は通常は未指定のままにします．
+%\Year{2018}
+%\Vol{36}
+%\No{1}
+
+%% 題名
+\title{邦文題名をここに書く}
+\subtitle{邦文副題名をここに書く}
+\etitle{English Title}
+\esubtitle{English Subtitle}
+
+%% 著者情報
+\authorlist{%
+ \authorentry{姓 名}{First Second}{label}
+% 著者を追加する場合は次の行のコメントを外して記入してください．
+% \authorentry{姓 名}{First Second}{label}
+}
+
+%% 所属情報
+\affiliate[label]{和文所属}{英文所属}
+% 所属を追加する場合は次の行のコメントを外して記入してください．
+% \affiliate[label2]{和文所属}{英文所属}
+
+%% 原稿受付日と評価文は，通常は空欄または投稿先の指示に従います．
+\received{}
+\evaluated{}
+
+\begin{document}
+
+\input{sections/1_abstract}
+\maketitle
+
+\input{sections/2_overview}
+\input{sections/3_introduction}
+\input{sections/4_method}
+\input{sections/5_experiment}
+\input{sections/6_conclusion}
+\input{sections/7_acknowledgements}
+\input{sections/8_references}
+\input{sections/9_appendix}
+\input{sections/10_biography}
+
+\end{document}
