@@ -47,7 +47,7 @@ Dockerを使用して動作する、Cloud LaTeX風のWebベースLaTeXエディ�
     ```bash
     docker compose up -d --build
     ```
-9.ブラウザで [http://localhost:8000](http://localhost:8000) にアクセス
+9.ブラウザで [http://localhost:8001](http://localhost:8001) にアクセス
 
 ### 違う画面が表示される場合
 
@@ -135,3 +135,5 @@ docker compose down
 - [ ] 画像挿入時に新規追加かディレクトリ内にある既存ファイル挿入かを選択できるようにする<br>
 - [ ] 画像挿入時エラー対応<br>
 - [ ] ファイルタブの閉じるボタンの位置を各タブの端にする<br>
+- [ ] start_batファイル実行時にgit参照エラー<br>
+- [ ] github設定の確認と設定の簡単化
