@@ -13,6 +13,7 @@ __pycache__
 *.run.xml
 *.synctex.gz
 *.toc
+*.gz
 
 # テンプレートをコンパイルしたときの PDF 生成物
 templates/RSJ/template.pdf
