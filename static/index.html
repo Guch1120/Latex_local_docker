@@ -14,7 +14,7 @@
 
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=20260701-2">
 
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/theme/nord.min.css">
@@ -37,7 +37,7 @@
                 </button>
             </div>
 
-            <div id="files-tab" class="sidebar-tab-content" oncontextmenu="showFilesTabContextMenu(event)">
+            <div id="files-tab" class="sidebar-tab-content">
                 <h3>Files
                     <span class="file-actions">
                         <i class="fas fa-file-circle-plus" onclick="createFilePrompt()" title="New File"></i>
@@ -87,6 +87,7 @@
                     <button onclick="showEquationModal()" title="Equation"><i class="fas fa-square-root-variable"></i>
                         Eq</button>
                     <button onclick="insertNewPage()" title="New Page"><i class="fas fa-file-export"></i> +Page</button>
+                    <button onclick="showGitConfigModal()" title="Git Config"><i class="fab fa-git-alt"></i> Git</button>
                 </div>
 
                 <div class="toolbar-group">
@@ -112,8 +113,6 @@
                             <span id="main-file-label">(None)</span>
                         </label>
                         <button onclick="compileLatex()" id="compile-btn"><i class="fas fa-play"></i> Compile</button>
-                        <button onclick="toggleLogs()" id="log-btn" style="background-color: var(--bg-card);"
-                            title="Show Logs"><i class="fas fa-terminal"></i> Logs</button>
                     </div>
                 </div>
             </div>
@@ -294,6 +293,31 @@
         </div>
     </div>
 
+    <div id="git-config-modal" class="modal">
+        <div class="modal-content" style="max-width: 400px;">
+            <div class="modal-header">
+                <h2><i class="fab fa-git-alt"></i> Git Configuration</h2>
+                <span class="close" onclick="closeModal('git-config-modal')">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div class="modal-inputs">
+                    <p id="git-config-status" class="modal-status"></p>
+                    <div class="input-group" style="margin-top: 10px;">
+                        <label>ユーザー名</label>
+                        <input type="text" id="git-user-name" placeholder="John Doe">
+                    </div>
+                    <div class="input-group">
+                        <label>メールアドレス</label>
+                        <input type="text" id="git-user-email" placeholder="john@example.com">
+                    </div>
+                </div>
+                <div style="margin-top: 24px; text-align: right;">
+                    <button class="primary-btn" onclick="saveGitConfig()">設定を保存</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
         <style>
         .modal-inputs {
             display: flex;
@@ -382,13 +406,14 @@
     </style>
 
     <div id="file-context-menu" class="context-menu">
-        <button onclick="createFilePrompt()"><i class="fas fa-file-circle-plus"></i> New File</button>
+        <button onclick="createFileInContext()"><i class="fas fa-file-circle-plus"></i> New File</button>
+        <button onclick="createDirectoryInContext()"><i class="fas fa-folder-plus"></i> New Folder</button>
         <button onclick="triggerUpload()"><i class="fas fa-upload"></i> Upload</button>
         <button onclick="renameCurrentFile()" data-needs-file><i class="fas fa-pen"></i> Rename</button>
-        <button onclick="deleteCurrentFile()" data-needs-file><i class="fas fa-trash"></i> Delete</button>
+        <button onclick="deleteContextTarget()" data-needs-target><i class="fas fa-trash"></i> Delete</button>
     </div>
 
-    <script src="/static/script.js"></script>
+    <script src="/static/script.js?v=20260701-2"></script>
 </body>
 
 </html>

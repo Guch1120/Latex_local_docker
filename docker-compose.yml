@@ -1,3 +1,5 @@
+name: latex_local_editor
+
 services:
   latex:
     build: .

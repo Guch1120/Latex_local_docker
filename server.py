@@ -44,6 +44,9 @@ class CreateFileRequest(BaseModel):
     path: str
     content: str = ""
 
+class CreateDirectoryRequest(BaseModel):
+    path: str
+
 
 class RenameFileRequest(BaseModel):
     old_path: str
@@ -67,6 +70,18 @@ def list_files():
                 continue
             files.append(rel_path)
     return sorted(files)
+
+@app.get("/api/directories")
+def list_directories():
+    """空フォルダを含む、表示可能なフォルダ一覧を返す。"""
+    directories = []
+    for root, dirs, _ in os.walk(ROOT_DIR):
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and not d.startswith(".")]
+        for dirname in dirs:
+            rel_path = os.path.relpath(os.path.join(root, dirname), ROOT_DIR)
+            if not is_hidden_or_excluded(rel_path):
+                directories.append(rel_path)
+    return sorted(directories)
 
 @app.get("/api/files/{file_path:path}")
 def read_file(file_path: str):
@@ -113,6 +128,18 @@ def create_file(request: CreateFileRequest):
 
     return {"status": "success", "path": rel_path}
 
+@app.post("/api/create-directory")
+def create_directory(request: CreateDirectoryRequest):
+    """プロジェクト内に空フォルダを作成する。"""
+    full_path = resolve_project_path(request.path)
+    rel_path = os.path.relpath(full_path, ROOT_DIR)
+    if rel_path == "." or is_hidden_or_excluded(rel_path):
+        raise HTTPException(status_code=403, detail="Cannot create this directory")
+    if os.path.exists(full_path):
+        raise HTTPException(status_code=409, detail="Directory already exists")
+    os.makedirs(full_path)
+    return {"status": "success", "path": rel_path}
+
 @app.delete("/api/files/{file_path:path}")
 def delete_file(file_path: str):
     """指定ファイルを削除する。"""
@@ -128,6 +155,20 @@ def delete_file(file_path: str):
         raise HTTPException(status_code=400, detail="Directory deletion is not supported")
 
     os.remove(full_path)
+    return {"status": "success"}
+
+@app.delete("/api/directories/{directory_path:path}")
+def delete_directory(directory_path: str):
+    """指定フォルダとその内容を削除する。"""
+    full_path = resolve_project_path(directory_path)
+    rel_path = os.path.relpath(full_path, ROOT_DIR)
+    if rel_path == "." or is_hidden_or_excluded(rel_path):
+        raise HTTPException(status_code=403, detail="Cannot delete this directory")
+    if not os.path.exists(full_path):
+        raise HTTPException(status_code=404, detail="Directory not found")
+    if not os.path.isdir(full_path):
+        raise HTTPException(status_code=400, detail="Not a directory")
+    shutil.rmtree(full_path)
     return {"status": "success"}
 
 @app.post("/api/rename-file")
@@ -192,6 +233,23 @@ async def upload_file(file: UploadFile = File(...), directory: str = Form(".")):
 
 class CompileRequest(BaseModel):
     filename: str = "main.tex"
+    source_filename: str | None = None
+    line: int = 1
+
+
+class GitConfigRequest(BaseModel):
+    name: str = ""
+    email: str = ""
+
+def read_text_file(path: str) -> str:
+    """LaTeX の出力ファイルを文字化けで失敗せずに読み込む。"""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def git_command(*args: str) -> list[str]:
+    """Bind mount の所有者が異なるコンテナ内でも、この作業ツリーだけを許可する。"""
+    return ["git", "-c", f"safe.directory={ROOT_DIR}", *args]
+
 
 
 # pLaTeX2e 専用クラス（lualatex では組版できず uplatex+dvipdfmx が必要なもの）。
@@ -233,18 +291,104 @@ def compile_latex(request: CompileRequest = Body(...)):
         if os.path.exists(latexmkrc_path):
             cmd.extend(["-r", latexmkrc_path])
         cmd.append(target_file)
-        
+
         result = subprocess.run(cmd, check=True, capture_output=True)
-        
+
         pdf_path = target_file.rsplit('.', 1)[0] + '.pdf'
+        log_path = target_file.rsplit('.', 1)[0] + '.log'
+        log_full_path = resolve_project_path(log_path)
+
+        page = 1
+        if request.line > 0:
+            target_dir = os.path.dirname(target_full_path) or ROOT_DIR
+            source_file = request.source_filename or target_file
+            source_full_path = resolve_project_path(source_file)
+            source_from_target = os.path.relpath(source_full_path, target_dir)
+            pdf_basename = os.path.basename(target_file).rsplit('.', 1)[0] + '.pdf'
+            try:
+                synctex_cmd = [
+                    "synctex", "view",
+                    "-i", f"{request.line}:1:{source_from_target}",
+                    "-o", pdf_basename,
+                ]
+                synctex_result = subprocess.run(
+                    synctex_cmd, cwd=target_dir, capture_output=True, text=True
+                )
+                match = re.search(r'^Page:(\d+)', synctex_result.stdout, re.MULTILINE)
+                if match:
+                    page = int(match.group(1))
+            except Exception:
+                pass
 
         return {
             "status": "success", 
-            "logs": result.stdout.decode('utf-8', errors='replace'),
-            "pdf_path": pdf_path
+            "pdf_path": pdf_path,
+            "page": page
         }
     except subprocess.CalledProcessError as e:
-        return {"status": "error", "logs": (e.stdout + b"\n" + e.stderr).decode('utf-8', errors='replace')}
+        logs = (e.stdout + b"\n" + e.stderr).decode('utf-8', errors='replace')
+        log_path = target_file.rsplit('.', 1)[0] + '.log'
+        log_full_path = resolve_project_path(log_path)
+        if os.path.exists(log_full_path):
+            logs = read_text_file(log_full_path)
+        return {"status": "error", "logs": logs}
+
+@app.get("/api/log")
+def get_compile_log(filename: str):
+    """指定した .tex に対応する latexmk の .log を返す。"""
+    if not filename.endswith(".tex"):
+        raise HTTPException(status_code=400, detail="Only .tex files are supported")
+    log_path = filename.rsplit(".", 1)[0] + ".log"
+    log_full_path = resolve_project_path(log_path)
+    if not os.path.isfile(log_full_path):
+        raise HTTPException(status_code=404, detail="Log file not found")
+    return {"path": log_path, "content": read_text_file(log_full_path)}
+
+@app.get("/api/git/config")
+def get_git_config():
+    """Get current git user configuration."""
+    name, email = "", ""
+    try:
+        r_name = subprocess.run(
+            git_command("config", "user.name"),
+            capture_output=True, text=True, cwd=ROOT_DIR
+        )
+        name = r_name.stdout.strip()
+        r_email = subprocess.run(
+            git_command("config", "user.email"),
+            capture_output=True, text=True, cwd=ROOT_DIR
+        )
+        email = r_email.stdout.strip()
+    except Exception:
+        pass
+    is_repository = subprocess.run(
+        git_command("rev-parse", "--is-inside-work-tree"),
+        capture_output=True, text=True, cwd=ROOT_DIR
+    ).returncode == 0
+    return {"name": name, "email": email, "is_repository": is_repository}
+
+@app.post("/api/git/config")
+def set_git_config(req: GitConfigRequest):
+    """Set git user configuration."""
+    name = req.name.strip()
+    email = req.email.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="User name is required")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=400, detail="Valid email address is required")
+    try:
+        repository_check = subprocess.run(
+            git_command("rev-parse", "--is-inside-work-tree"),
+            capture_output=True, cwd=ROOT_DIR
+        )
+        if repository_check.returncode != 0:
+            subprocess.run(git_command("init"), check=True, cwd=ROOT_DIR)
+        subprocess.run(git_command("config", "user.name", name), check=True, cwd=ROOT_DIR)
+        subprocess.run(git_command("config", "user.email", email), check=True, cwd=ROOT_DIR)
+        return {"status": "success"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 
 @app.get("/api/citations")

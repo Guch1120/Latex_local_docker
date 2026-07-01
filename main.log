@@ -1,9 +1,9 @@
-This is LuaHBTeX, Version 1.24.0 (TeX Live 2026)  (format=lualatex 2026.5.20)  31 MAY 2026 13:35
+This is LuaHBTeX, Version 1.24.0 (TeX Live 2026)  (format=lualatex 2026.6.13)  1 JUL 2026 11:52
  restricted system commands enabled.
 **main.tex
 (./main.tex
-LaTeX2e <2025-11-01>
-L3 programming layer <2026-04-28>
+LaTeX2e <2026-06-01>
+L3 programming layer <2026-05-26>
 Lua module: luaotfload 2024-12-03 v3.29 Lua based OpenType font support
 Lua module: lualibs 2023-07-13 v2.76 ConTeXt Lua standard libraries.
 Lua module: lualibs-extended 2023-07-13 v2.76 ConTeXt Lua libraries -- extended 
@@ -670,7 +670,7 @@ LaTeX Font Info:    Overwriting symbol font `mincho' in version `bold'
 Package: lltjcore 2026-05-17 Patch to LaTeX2e Kernel for LuaTeX-ja
 
 (/usr/local/texlive/2026/texmf-dist/tex/latex/l3kernel/expl3.sty
-Package: expl3 2026-04-28 L3 programming layer (loader) 
+Package: expl3 2026-05-26 L3 programming layer (loader) 
 
 (/usr/local/texlive/2026/texmf-dist/tex/latex/l3backend/l3backend-luatex.def
 File: l3backend-luatex.def 2026-02-18 L3 backend support: PDF output (LuaTeX)
@@ -834,10 +834,10 @@ Package: filehook 2022/10/25 v0.8b Hooks for input files
 Package: filehook-2020 2022/10/25 v0.8b Hooks for input files
 ))))
 (/usr/local/texlive/2026/texmf-dist/tex/latex/graphics/graphicx.sty
-Package: graphicx 2024/12/31 v1.2e Enhanced LaTeX Graphics (DPC,SPQR)
+Package: graphicx 2026-05-17 v1.2e Enhanced LaTeX Graphics (DPC,SPQR)
 
 (/usr/local/texlive/2026/texmf-dist/tex/latex/graphics/graphics.sty
-Package: graphics 2024/08/06 v1.4g Standard LaTeX Graphics (DPC,SPQR)
+Package: graphics 2026-05-17 v1.4h Standard LaTeX Graphics (DPC,SPQR)
 
 (/usr/local/texlive/2026/texmf-dist/tex/latex/graphics/trig.sty
 Package: trig 2023/12/02 v1.11 sin cos tan (DPC)
@@ -918,54 +918,36 @@ LaTeX Font Info:    Font shape `JY3/gt/b/n' in size <14> not available
 (Font)              Font shape `JY3/gt/m/n' tried instead on input line 6.
 LaTeX Font Info:    Font shape `JY3/gt/m/n' will be
 (Font)              scaled to size 14.0pt on input line 6.
-<aaa.png, id=1, 1345.025pt x 369.38pt>
-File: aaa.png Graphic file (type png)
-<use aaa.png>
-Package luatex.def Info: aaa.png  used on input line 14.
-(luatex.def)             Requested size: 440.0001pt x 120.83615pt.
-(load cache: extra_lmsans9-regular.luc)
-LaTeX Font Info:    Font shape `JT3/gt/m/n' will be
-(Font)              scaled to size 8.99994pt on input line 15.
-LaTeX Font Info:    Font shape `JY3/gt/m/n' will be
-(Font)              scaled to size 8.99994pt on input line 15.
-LaTeX Font Info:    Font shape `JT3/gt/b/n' in size <8.99994> not available
-(Font)              Font shape `JT3/gt/m/n' tried instead on input line 15.
-LaTeX Font Info:    Font shape `JT3/gt/m/n' will be
-(Font)              scaled to size 8.99994pt on input line 15.
-LaTeX Font Info:    Font shape `JY3/gt/b/n' in size <8.99994> not available
-(Font)              Font shape `JY3/gt/m/n' tried instead on input line 15.
-LaTeX Font Info:    Font shape `JY3/gt/m/n' will be
-(Font)              scaled to size 8.99994pt on input line 15.
 
 [1
 
-{/usr/local/texlive/2026/texmf-var/fonts/map/pdftex/updmap/pdftex.map}<./aaa.png
->] (./main.aux)
+{/usr/local/texlive/2026/texmf-var/fonts/map/pdftex/updmap/pdftex.map}]
+(./main.aux)
  ***********
-LaTeX2e <2025-11-01>
-L3 programming layer <2026-04-28>
+LaTeX2e <2026-06-01>
+L3 programming layer <2026-05-26>
  ***********
 )
 
 Here is how much of LuaTeX's memory you used:
- 5739 strings out of 475892
- 125244,552014 words of node,token memory allocated
+ 5722 strings out of 475703
+ 125244,794899 words of node,token memory allocated
  884 words of node memory still in use:
    8 hlist, 1 vlist, 5 rule, 2 glue, 3 kern, 2 glyph, 164 attribute, 46 glue_spe
 c, 24 attribute_list, 1 write, 10 user_defined nodes
-   avail lists: 1:2,2:4206,3:54,4:60,5:50,6:12,7:470,8:1,9:172,10:9,11:12
- 28246 multiletter control sequences out of 65536+600000
- 30 fonts using 28255295 bytes
- 119i,6n,112p,2061b,508s stack positions out of 10000i,1000n,20000p,200000b,200000s
+   avail lists: 1:5,2:3349,3:34,4:40,5:37,6:8,7:362,8:1,9:144,10:3,11:2
+ 28410 multiletter control sequences out of 65536+600000
+ 27 fonts using 24207751 bytes
+ 119i,5n,112p,2061b,269s stack positions out of 10000i,1000n,20000p,200000b,200000s
 </usr/local/texlive/2026/texmf-dist/fonts/opentype/public/lm/lmroman9-regular.ot
 f></usr/local/texlive/2026/texmf-dist/fonts/opentype/public/lm/lmroman10-regular
 .otf></usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoA
 jiMincho-Regular.otf></usr/local/texlive/2026/texmf-dist/fonts/opentype/public/h
 aranoaji/HaranoAjiGothic-Medium.otf></usr/local/texlive/2026/texmf-dist/fonts/op
 entype/public/lm/lmsans10-bold.otf>
-Output written on main.pdf (1 page, 110231 bytes).
+Output written on main.pdf (1 page, 18152 bytes).
 
-PDF statistics: 45 PDF objects out of 1000 (max. 8388607)
+PDF statistics: 43 PDF objects out of 1000 (max. 8388607)
  24 compressed objects within 1 object stream
  0 named destinations out of 1000 (max. 1048576)
  1 words of extra memory for PDF output out of 10000 (max. 100000000)

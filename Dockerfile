@@ -5,7 +5,8 @@ WORKDIR /workdir
 # Install any additional packages if needed
 
 # Install Python and dependencies
-RUN apt-get update && apt-get install -y python3 python3-pip python3-venv
+RUN apt-get update && apt-get install -y git python3 python3-pip python3-venv texlive-binaries \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create a virtual environment and install python dependencies
 ENV VIRTUAL_ENV=/opt/venv

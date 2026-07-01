@@ -419,6 +419,9 @@ body.sidebar-collapsed .sidebar-toggle {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
 }
 
 .tab-close {
@@ -432,6 +435,7 @@ body.sidebar-collapsed .sidebar-toggle {
     font-size: 14px;
     line-height: 1;
     flex: 0 0 auto;
+    margin-left: auto;
 }
 
 .tab-close:hover {

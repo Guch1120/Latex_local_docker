@@ -6,6 +6,9 @@ let searchMarks = [];
 let searchMatches = [];
 let currentSearchIndex = -1;
 let resizer, editorContainer, previewContainer;
+let contextDirectory = ".";
+let contextTargetPath = null;
+let contextTargetType = null;
 const expandedFolderStorageKey = 'latex_expanded_folders';
 const lastFileStorageKey = 'latex_last_open_file';
 const openTabsStorageKey = 'latex_open_tabs';
@@ -31,9 +34,41 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     document.addEventListener('click', hideFileContextMenu);
     document.addEventListener('scroll', hideFileContextMenu, true);
+    initFileContextMenu();
 
     loadFiles();
 });
+
+function initFileContextMenu() {
+    const filesTab = document.getElementById('files-tab');
+    if (!filesTab) return;
+    filesTab.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+
+        const item = event.target.closest('.file-item');
+        if (!item) {
+            showFileContextMenu(event.clientX, event.clientY, { directory: "." });
+            return;
+        }
+
+        const path = item.dataset.path;
+        const type = item.dataset.type;
+        if (!path || !type) return;
+        const directory = type === "directory"
+            ? path
+            : (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ".");
+        if (type === "file") {
+            currentFilePath = path;
+            updateActiveFileInTree(path);
+        }
+        showFileContextMenu(event.clientX, event.clientY, {
+            directory,
+            targetPath: path,
+            targetType: type
+        });
+    });
+}
 
 function restoreSidebarState() {
     const collapsed = localStorage.getItem('latex_sidebar_collapsed') === 'true';
@@ -183,13 +218,25 @@ function setAsMainFile() {
 }
 
 async function loadFiles() {
-    const res = await fetch('/api/files');
-    const files = await res.json();
+    const [filesRes, directoriesRes] = await Promise.all([
+        fetch('/api/files'),
+        fetch('/api/directories')
+    ]);
+    const files = await filesRes.json();
+    const directories = await directoriesRes.json();
     const list = document.getElementById('file-list');
     list.innerHTML = '';
 
     const showAllFiles = document.getElementById('show-hidden-files').checked;
     const tree = {};
+    directories.forEach(path => {
+        const parts = path.split('/');
+        let currentLevel = tree;
+        parts.forEach(part => {
+            if (!currentLevel[part]) currentLevel[part] = {};
+            currentLevel = currentLevel[part];
+        });
+    });
     files.forEach(path => {
         const isHidden = path.startsWith('.') || path.includes('/.');
         if (!showAllFiles && (isHidden || !isProjectFile(path))) return;
@@ -240,6 +287,7 @@ function renderTree(node, container, prefix) {
         if (isDir) {
             contentDiv.innerHTML = `<span class="caret"></span> <span class="icon"><i class="fas fa-folder"></i></span> ${key}`;
             contentDiv.dataset.path = fullPath;
+            contentDiv.dataset.type = "directory";
             contentDiv.onclick = function () {
                 const caret = this.querySelector('.caret');
                 caret.classList.toggle('caret-down');
@@ -255,11 +303,6 @@ function renderTree(node, container, prefix) {
                 } else {
                     folderIcon.className = 'fas fa-folder';
                 }
-            };
-            contentDiv.oncontextmenu = (e) => {
-                e.preventDefault();
-                currentFilePath = fullPath;
-                showFileContextMenu(e.clientX, e.clientY);
             };
             li.appendChild(contentDiv);
             const ul = document.createElement('ul');
@@ -298,14 +341,9 @@ function renderTree(node, container, prefix) {
 
             contentDiv.innerHTML = `<span class="icon"><i class="${iconClass}"></i></span> ${key}${mainIndicator}`;
             contentDiv.className = `file-item ${extraClass}`;
-            contentDiv.onclick = () => openFile(fullPath);
-            contentDiv.oncontextmenu = (e) => {
-                e.preventDefault();
-                currentFilePath = fullPath;
-                updateActiveFileInTree(fullPath);
-                showFileContextMenu(e.clientX, e.clientY);
-            };
             contentDiv.dataset.path = fullPath;
+            contentDiv.dataset.type = "file";
+            contentDiv.onclick = () => openFile(fullPath);
             li.appendChild(contentDiv);
         }
         container.appendChild(li);
@@ -616,10 +654,18 @@ function resetSaveButton() {
 function showFileContextMenu(x, y, options = {}) {
     const menu = document.getElementById('file-context-menu');
     if (!menu) return;
-    const hasSelection = !options.blankArea && Boolean(currentFilePath);
+    contextDirectory = options.directory || ".";
+    contextTargetPath = options.targetPath || null;
+    contextTargetType = options.targetType || null;
     menu.querySelectorAll('[data-needs-file]').forEach(button => {
-        button.disabled = !hasSelection;
-        button.style.display = hasSelection ? 'flex' : 'none';
+        const enabled = contextTargetType === "file";
+        button.disabled = !enabled;
+        button.style.display = enabled ? 'flex' : 'none';
+    });
+    menu.querySelectorAll('[data-needs-target]').forEach(button => {
+        const enabled = Boolean(contextTargetPath);
+        button.disabled = !enabled;
+        button.style.display = enabled ? 'flex' : 'none';
     });
     menu.style.display = 'block';
 
@@ -633,12 +679,6 @@ function showFileContextMenu(x, y, options = {}) {
 function hideFileContextMenu() {
     const menu = document.getElementById('file-context-menu');
     if (menu) menu.style.display = 'none';
-}
-
-function showFilesTabContextMenu(event) {
-    event.preventDefault();
-    if (event.target.closest('.file-item')) return;
-    showFileContextMenu(event.clientX, event.clientY, { blankArea: true });
 }
 
 function isImageFile(path) {
@@ -656,7 +696,7 @@ function updateButtonStates(path) {
                 btn.style.opacity = '1';
                 btn.style.cursor = 'pointer';
                 btn.title = "参考文献エントリを追加します";
-            } else if (btn.id !== 'save-btn' && btn.id !== 'log-btn') {
+            } else if (btn.id !== 'save-btn') {
                 if (!btn.getAttribute('data-original-title')) {
                     btn.setAttribute('data-original-title', btn.title);
                 }
@@ -674,15 +714,13 @@ function updateButtonStates(path) {
         }
     } else if (path.endsWith('.pdf') || isImageFile(path)) {
         actionButtons.forEach(btn => {
-            if (btn.id !== 'log-btn') {
-                if (!btn.getAttribute('data-original-title')) {
-                    btn.setAttribute('data-original-title', btn.title);
-                }
-                btn.disabled = true;
-                btn.style.opacity = '0.4';
-                btn.style.cursor = 'not-allowed';
-                btn.title = "プレビューファイルでは使用できません";
+            if (!btn.getAttribute('data-original-title')) {
+                btn.setAttribute('data-original-title', btn.title);
             }
+            btn.disabled = true;
+            btn.style.opacity = '0.4';
+            btn.style.cursor = 'not-allowed';
+            btn.title = "プレビューファイルでは使用できません";
         });
         if (setMainBtn) {
             setMainBtn.disabled = true;
@@ -692,7 +730,7 @@ function updateButtonStates(path) {
         }
     } else if (isMarkdownFile(path)) {
         actionButtons.forEach(btn => {
-            const isAllowed = btn.id === 'save-btn' || btn.id === 'log-btn' || btn.innerText.includes('Search');
+            const isAllowed = btn.id === 'save-btn' || btn.innerText.includes('Search');
             if (!btn.getAttribute('data-original-title')) {
                 btn.setAttribute('data-original-title', btn.title);
             }
@@ -837,6 +875,11 @@ async function compileLatex() {
         await saveFile(true);
     }
 
+    const cursorLine = editor.getCursor().line + 1;
+    const sourceFile = currentFilePath && currentFilePath.endsWith('.tex')
+        ? currentFilePath
+        : targetFile;
+
     setCompileButtonState('compiling');
     btn.disabled = true;
     logArea.textContent = 'Compiling...';
@@ -845,7 +888,11 @@ async function compileLatex() {
         const res = await fetch('/api/compile', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filename: targetFile })
+            body: JSON.stringify({
+                filename: targetFile,
+                source_filename: sourceFile,
+                line: cursorLine
+            })
         });
         const data = await res.json();
 
@@ -855,12 +902,15 @@ async function compileLatex() {
         
         if (data.status === 'success') {
             setCompileButtonState('compiled');
-            logContent.textContent = data.logs || 'Compilation successful.';
-            logContent.className = 'success';
+            logContent.textContent = '';
+            logContent.className = '';
             if (tsGuide) tsGuide.style.display = 'none';
+            const logContainer = document.getElementById('log-container');
+            if (logContainer) logContainer.style.display = 'none';
             if (data.pdf_path) {
                 const preview = document.getElementById('pdf-preview');
-                const pdfUrl = `/pdf?file=${encodeURIComponent(data.pdf_path)}&t=${new Date().getTime()}`;
+                const pageHash = data.page ? `#page=${data.page}` : '';
+                const pdfUrl = `/pdf?file=${encodeURIComponent(data.pdf_path)}&t=${new Date().getTime()}${pageHash}`;
                 preview.src = pdfUrl;
                 if (preview.tagName === 'EMBED') {
                     const parent = preview.parentElement;
@@ -875,10 +925,8 @@ async function compileLatex() {
             logContent.className = 'error';
             if (tsGuide) tsGuide.style.display = 'block';
             const logContainer = document.getElementById('log-container');
-            const logBtn = document.getElementById('log-btn');
             if (logContainer.style.display === 'none' || logContainer.style.display === '') {
                 logContainer.style.display = 'block';
-                logBtn.style.backgroundColor = '#95a5a6';
             }
         }
     } catch (e) {
@@ -937,15 +985,7 @@ function encodeFilePath(path) {
 
 function toggleLogs() {
     const logContainer = document.getElementById('log-container');
-    const logBtn = document.getElementById('log-btn');
-
-    if (logContainer.style.display === 'none' || logContainer.style.display === '') {
-        logContainer.style.display = 'block';
-        logBtn.style.backgroundColor = '#95a5a6';
-    } else {
-        logContainer.style.display = 'none';
-        logBtn.style.backgroundColor = '#7f8c8d';
-    }
+    logContainer.style.display = 'none';
 }
 
 async function copyLogs() {
@@ -1064,8 +1104,12 @@ function triggerUpload() {
     document.getElementById('file-upload').click();
 }
 
-async function createFilePrompt() {
-    const baseDir = getCurrentDirectory();
+async function createFilePrompt(baseDir = null) {
+    if (baseDir === null) {
+        baseDir = currentFilePath && currentFilePath.includes('/')
+            ? currentFilePath.slice(0, currentFilePath.lastIndexOf('/'))
+            : ".";
+    }
     const defaultPath = baseDir === "." ? "new.tex" : `${baseDir}/new.tex`;
     const path = prompt("作成するファイル名", defaultPath);
     if (!path) return;
@@ -1086,32 +1130,68 @@ async function createFilePrompt() {
     }
 }
 
-async function deleteCurrentFile() {
-    if (!currentFilePath) {
+function createFileInContext() {
+    hideFileContextMenu();
+    createFilePrompt(contextDirectory);
+}
+
+async function createDirectoryPrompt(baseDir = ".") {
+    const defaultPath = baseDir === "."
+        ? "new-folder"
+        : `${baseDir}/new-folder`;
+    const path = prompt("作成するフォルダ名", defaultPath);
+    if (!path) return;
+
+    const res = await fetch('/api/create-directory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path })
+    });
+    if (res.ok) {
+        const data = await res.json();
+        expandToPath(data.path);
+        expandedFolders.add(data.path);
+        saveExpandedFolders();
+        await loadFiles();
+    } else {
+        const err = await res.json();
+        alert('Folder creation failed: ' + err.detail);
+    }
+}
+
+function createDirectoryInContext() {
+    hideFileContextMenu();
+    createDirectoryPrompt(contextDirectory);
+}
+
+async function deleteCurrentFile(path = currentFilePath) {
+    if (!path) {
         alert("削除するファイルを選択してください。");
         return;
     }
-    if (!confirm(`${currentFilePath} を削除しますか？`)) return;
+    if (!confirm(`${path} を削除しますか？`)) return;
 
-    const res = await fetch(`/api/files/${encodeFilePath(currentFilePath)}`, {
+    const res = await fetch(`/api/files/${encodeFilePath(path)}`, {
         method: 'DELETE'
     });
 
     if (res.ok) {
-        openTabs = openTabs.filter(path => path !== currentFilePath);
+        openTabs = openTabs.filter(tabPath => tabPath !== path);
         saveOpenTabs();
-        if (localStorage.getItem(lastFileStorageKey) === currentFilePath) {
+        if (localStorage.getItem(lastFileStorageKey) === path) {
             localStorage.removeItem(lastFileStorageKey);
         }
-        currentFilePath = null;
-        editor.setValue('');
-        editor.markClean();
-        document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
-        document.getElementById('current-file').title = 'No file selected';
-        setPreviewMode('pdf');
-        document.getElementById('pdf-preview').src = '';
-        resetSaveButton();
-        setCompileButtonState('idle');
+        if (currentFilePath === path) {
+            currentFilePath = null;
+            editor.setValue('');
+            editor.markClean();
+            document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
+            document.getElementById('current-file').title = 'No file selected';
+            setPreviewMode('pdf');
+            document.getElementById('pdf-preview').src = '';
+            resetSaveButton();
+            setCompileButtonState('idle');
+        }
         renderOpenTabs();
         await loadFiles();
         updateOutline();
@@ -1119,6 +1199,40 @@ async function deleteCurrentFile() {
         const err = await res.json();
         alert('Delete failed: ' + err.detail);
     }
+}
+
+async function deleteContextTarget() {
+    hideFileContextMenu();
+    if (!contextTargetPath) return;
+    if (contextTargetType === "file") {
+        await deleteCurrentFile(contextTargetPath);
+        return;
+    }
+
+    const path = contextTargetPath;
+    if (!confirm(`${path} とフォルダ内のすべてのファイルを削除しますか？`)) return;
+    const res = await fetch(`/api/directories/${encodeFilePath(path)}`, {
+        method: 'DELETE'
+    });
+    if (!res.ok) {
+        const err = await res.json();
+        alert('Folder deletion failed: ' + err.detail);
+        return;
+    }
+    openTabs = openTabs.filter(tabPath => !tabPath.startsWith(`${path}/`));
+    saveOpenTabs();
+    expandedFolders.delete(path);
+    saveExpandedFolders();
+    if (currentFilePath && currentFilePath.startsWith(`${path}/`)) {
+        currentFilePath = null;
+        editor.setValue('');
+        editor.markClean();
+        document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
+        document.getElementById('current-file').title = 'No file selected';
+        document.getElementById('pdf-preview').src = '';
+    }
+    renderOpenTabs();
+    await loadFiles();
 }
 
 async function renameCurrentFile() {
@@ -1633,4 +1747,43 @@ function updateOutline() {
 
 function insertNewPage() {
     insertText("\\newpage\n");
+}
+
+async function showGitConfigModal() {
+    document.getElementById('git-config-modal').style.display = 'block';
+    document.getElementById('git-config-status').textContent = '設定を読み込んでいます...';
+    try {
+        const res = await fetch('/api/git/config');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '設定を読み込めませんでした。');
+        document.getElementById('git-user-name').value = data.name || '';
+        document.getElementById('git-user-email').value = data.email || '';
+        document.getElementById('git-config-status').textContent =
+            data.is_repository ? 'Gitリポジトリを使用中' : '保存時にGitリポジトリを初期化します';
+    } catch (e) {
+        document.getElementById('git-config-status').textContent = `エラー: ${e.message}`;
+    }
+}
+
+async function saveGitConfig() {
+    const name = document.getElementById('git-user-name').value.trim();
+    const email = document.getElementById('git-user-email').value.trim();
+    const status = document.getElementById('git-config-status');
+    status.textContent = '保存しています...';
+    try {
+        const res = await fetch('/api/git/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, email })
+        });
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('git-config-modal');
+            alert('Git設定を保存しました。');
+        } else {
+            status.textContent = `エラー: ${data.detail || '保存できませんでした。'}`;
+        }
+    } catch (e) {
+        status.textContent = `エラー: ${e.message}`;
+    }
 }
