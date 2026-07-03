@@ -27,3 +27,6 @@ templates/RSJ/split_template/main.pdf
 *.blg
 *.dvi
 *.run.xml
+
+# 文書はツール本体とは別のリポジトリで管理する。
+/documents/

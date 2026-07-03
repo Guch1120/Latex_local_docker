@@ -1,10 +1,13 @@
 import os
 import subprocess
+import tempfile
+import io
+import tarfile
 from fastapi import FastAPI, HTTPException, Body, UploadFile, File, Form
 import re
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import shutil
 
 app = FastAPI()
@@ -240,15 +243,361 @@ class CompileRequest(BaseModel):
 class GitConfigRequest(BaseModel):
     name: str = ""
     email: str = ""
+    remote_url: str = ""
+
+
+class GitPathsRequest(BaseModel):
+    paths: list[str] = Field(default_factory=list)
+
+
+class GitCommitRequest(BaseModel):
+    message: str = ""
+
 
 def read_text_file(path: str) -> str:
     """LaTeX の出力ファイルを文字化けで失敗せずに読み込む。"""
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return f.read()
 
+DOCUMENTS_DIR = os.path.join(ROOT_DIR, "documents")
+os.makedirs(DOCUMENTS_DIR, exist_ok=True)
+SSH_DIR = os.path.expanduser("~/.ssh")
+SSH_PRIVATE_KEY = os.path.join(SSH_DIR, "id_ed25519")
+SSH_PUBLIC_KEY = f"{SSH_PRIVATE_KEY}.pub"
+TOOL_UPSTREAM_URL = "https://github.com/Guch1120/Latex_local_docker.git"
+TOOL_UPDATE_DATA_DIR = "/var/lib/latex-editor"
+TOOL_UPDATE_GIT_DIR = os.path.join(TOOL_UPDATE_DATA_DIR, "upstream.git")
+TOOL_UPDATE_FILES = {
+    ".dockerignore",
+    "Dockerfile",
+    "HowToUse.md",
+    "README.md",
+    "docker-compose.yml",
+    "server.py",
+    "start.bat",
+    "stop.bat"
+}
+TOOL_UPDATE_DIRECTORIES = ("readme_images/", "static/", "templates/")
+
+
 def git_command(*args: str) -> list[str]:
-    """Bind mount の所有者が異なるコンテナ内でも、この作業ツリーだけを許可する。"""
-    return ["git", "-c", f"safe.directory={ROOT_DIR}", *args]
+    """Bind mount の所有者が異なるコンテナ内でも文書リポジトリを許可する。"""
+    return ["git", "-c", f"safe.directory={DOCUMENTS_DIR}", *args]
+
+
+def ensure_git_available() -> None:
+    """Gitが利用できない場合に、利用者へ分かるエラーを返す。"""
+    if shutil.which("git") is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Gitがコンテナにインストールされていません。Dockerイメージを再ビルドしてください。"
+        )
+
+
+def run_git(
+    *args: str,
+    check: bool = False,
+    env: dict[str, str] | None = None,
+    timeout: int = 30
+) -> subprocess.CompletedProcess:
+    """文書専用ディレクトリでGitコマンドを実行する。"""
+    return subprocess.run(
+        git_command(*args),
+        cwd=DOCUMENTS_DIR,
+        capture_output=True,
+        text=True,
+        check=check,
+        env=env,
+        timeout=timeout
+    )
+
+
+def is_documents_repository() -> bool:
+    """documents自体がGit管理のルートであることを確認する。"""
+    if not os.path.isdir(DOCUMENTS_DIR):
+        return False
+    result = run_git("rev-parse", "--show-toplevel")
+    return (
+        result.returncode == 0
+        and os.path.realpath(result.stdout.strip()) == os.path.realpath(DOCUMENTS_DIR)
+    )
+
+
+def require_documents_repository() -> None:
+    """文書Gitリポジトリが未設定なら操作を拒否する。"""
+    ensure_git_available()
+    if not is_documents_repository():
+        raise HTTPException(status_code=409, detail="先にGit初期設定を保存してください。")
+
+
+def git_log_text(result: subprocess.CompletedProcess, fallback: str) -> str:
+    """Gitの標準出力と標準エラーをコピー可能なログへまとめる。"""
+    parts = [part.strip() for part in (result.stdout, result.stderr) if part and part.strip()]
+    return "\n".join(parts) or fallback
+
+
+def validate_git_paths(paths: list[str]) -> list[str]:
+    """ステージ対象をdocuments内の相対パスだけに制限する。"""
+    normalized_paths = []
+    for path in paths:
+        normalized = os.path.normpath(path.strip())
+        if (
+            not normalized
+            or normalized == "."
+            or os.path.isabs(normalized)
+            or normalized == ".."
+            or normalized.startswith(f"..{os.sep}")
+        ):
+            raise HTTPException(status_code=400, detail=f"Invalid Git path: {path}")
+        full_path = os.path.realpath(os.path.join(DOCUMENTS_DIR, normalized))
+        if os.path.commonpath([os.path.realpath(DOCUMENTS_DIR), full_path]) != os.path.realpath(DOCUMENTS_DIR):
+            raise HTTPException(status_code=400, detail=f"Invalid Git path: {path}")
+        normalized_paths.append(normalized.replace(os.sep, "/"))
+    if not normalized_paths:
+        raise HTTPException(status_code=400, detail="ファイルを1つ以上選択してください。")
+    return list(dict.fromkeys(normalized_paths))
+
+
+def parse_git_status(output: str) -> list[dict]:
+    """porcelain v2のNUL区切り出力をGUI用の変更一覧へ変換する。"""
+    records = output.split("\0")
+    changes = []
+    index = 0
+    while index < len(records):
+        record = records[index]
+        index += 1
+        if not record:
+            continue
+        if record.startswith("1 "):
+            parts = record.split(" ", 8)
+            if len(parts) == 9:
+                xy, path = parts[1], parts[8]
+                changes.append({
+                    "path": path,
+                    "original_path": None,
+                    "index_status": xy[0],
+                    "worktree_status": xy[1],
+                    "staged": xy[0] != ".",
+                    "unstaged": xy[1] != "."
+                })
+        elif record.startswith("2 "):
+            parts = record.split(" ", 9)
+            original_path = records[index] if index < len(records) else ""
+            index += 1
+            if len(parts) == 10:
+                xy, path = parts[1], parts[9]
+                changes.append({
+                    "path": path,
+                    "original_path": original_path,
+                    "index_status": xy[0],
+                    "worktree_status": xy[1],
+                    "staged": xy[0] != ".",
+                    "unstaged": xy[1] != "."
+                })
+        elif record.startswith("? "):
+            changes.append({
+                "path": record[2:],
+                "original_path": None,
+                "index_status": "?",
+                "worktree_status": "?",
+                "staged": False,
+                "unstaged": True
+            })
+    return changes
+
+
+def get_git_status_payload() -> dict:
+    """現在の変更、ブランチ、直前コミット、push状態を返す。"""
+    require_documents_repository()
+    status_result = run_git("status", "--porcelain=v2", "-z", "--untracked-files=all")
+    if status_result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(status_result, "Git status failed"))
+    branch_result = run_git("symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else ""
+    commit_result = run_git("log", "-1", "--pretty=format:%h %s")
+    last_commit = commit_result.stdout.strip() if commit_result.returncode == 0 else ""
+    upstream_result = run_git(
+        "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+    )
+    upstream = upstream_result.stdout.strip() if upstream_result.returncode == 0 else ""
+    ahead = 0
+    if upstream:
+        ahead_result = run_git("rev-list", "--count", f"{upstream}..HEAD")
+        if ahead_result.returncode == 0 and ahead_result.stdout.strip().isdigit():
+            ahead = int(ahead_result.stdout.strip())
+    elif last_commit:
+        count_result = run_git("rev-list", "--count", "HEAD")
+        if count_result.returncode == 0 and count_result.stdout.strip().isdigit():
+            ahead = int(count_result.stdout.strip())
+    remote_result = run_git("remote", "get-url", "origin")
+    return {
+        "changes": parse_git_status(status_result.stdout),
+        "branch": branch,
+        "last_commit": last_commit,
+        "upstream": upstream,
+        "ahead": ahead,
+        "remote_url": remote_result.stdout.strip() if remote_result.returncode == 0 else ""
+    }
+
+
+def format_unstage_log(result: subprocess.CompletedProcess, count: int) -> str:
+    """git rm --cachedの表示を、実ファイル削除と誤解しない文脈付きで返す。"""
+    raw_log = git_log_text(result, "Gitから追加の出力はありません。")
+    return (
+        f"安全な操作: {count}件をステージング対象から外しました。\n"
+        "作業フォルダ内のファイルは削除していません。\n\n"
+        "--- Gitの原文（インデックス操作） ---\n"
+        f"{raw_log}"
+    )
+
+
+def format_stage_log(
+    result: subprocess.CompletedProcess,
+    paths: list[str],
+    deleted_paths: list[str]
+) -> str:
+    """通常ステージと実ファイル削除のステージを明確に区別する。"""
+    raw_log = git_log_text(result, "Gitから追加の出力はありません。")
+    if deleted_paths:
+        summary = (
+            "注意: 実際に削除済みのファイルをステージしました。\n"
+            f"削除対象: {', '.join(deleted_paths)}"
+        )
+    else:
+        summary = f"安全な操作: {len(paths)}件の変更をステージング対象へ追加しました。"
+    return f"{summary}\n\n--- Gitの原文 ---\n{raw_log}"
+
+
+def ensure_ssh_directory() -> None:
+    """永続SSHディレクトリを安全な権限で用意する。"""
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    os.chmod(SSH_DIR, 0o700)
+
+
+def get_ssh_status_payload() -> dict:
+    """SSH鍵の有無と公開鍵だけを返す。秘密鍵は返さない。"""
+    public_key = ""
+    if os.path.isfile(SSH_PUBLIC_KEY):
+        public_key = read_text_file(SSH_PUBLIC_KEY).strip()
+    return {
+        "configured": bool(public_key and os.path.isfile(SSH_PRIVATE_KEY)),
+        "public_key": public_key,
+        "key_path": "~/.ssh/id_ed25519",
+        "instructions": (
+            "1. 「SSH鍵を生成」を押します。\n"
+            "2. 表示された公開鍵をコピーします。\n"
+            "3. GitHubの Settings > SSH and GPG keys > New SSH key を開きます。\n"
+            "4. Key欄へ公開鍵を貼り付けて Add SSH key を押します。\n"
+            "5. GitHubリポジトリURLを git@github.com:USER/REPOSITORY.git に変更します。\n"
+            "6. 「GitHub SSH接続を確認」を押します。\n\n"
+            "内部で使用する確認用コマンド:\n"
+            "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N \"\"\n"
+            "cat ~/.ssh/id_ed25519.pub\n"
+            "ssh -T git@github.com"
+        )
+    }
+
+
+def run_tool_updater(*args: str, timeout: int = 90) -> subprocess.CompletedProcess:
+    """公開upstream専用のbareリポジトリを操作する。"""
+    return subprocess.run(
+        ["git", "--git-dir", TOOL_UPDATE_GIT_DIR, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout
+    )
+
+
+def fetch_tool_upstream() -> str:
+    """認証不要の公開upstreamから既定ブランチの最新状態を取得する。"""
+    ensure_git_available()
+    os.makedirs(TOOL_UPDATE_DATA_DIR, exist_ok=True)
+    if not os.path.isdir(TOOL_UPDATE_GIT_DIR):
+        init_result = subprocess.run(
+            ["git", "init", "--bare", TOOL_UPDATE_GIT_DIR],
+            capture_output=True,
+            text=True
+        )
+        if init_result.returncode != 0:
+            raise HTTPException(
+                status_code=500,
+                detail=git_log_text(init_result, "アップデート領域を初期化できませんでした。")
+            )
+    remote_result = run_tool_updater("remote", "get-url", "upstream")
+    remote_action = ("set-url", "upstream", TOOL_UPSTREAM_URL) if remote_result.returncode == 0 else (
+        "add", "upstream", TOOL_UPSTREAM_URL
+    )
+    set_remote_result = run_tool_updater("remote", *remote_action)
+    if set_remote_result.returncode != 0:
+        raise HTTPException(
+            status_code=500,
+            detail=git_log_text(set_remote_result, "upstreamを設定できませんでした。")
+        )
+    try:
+        fetch_result = run_tool_updater("fetch", "--depth=1", "upstream", "HEAD")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="アップデート確認が90秒以内に完了しませんでした。")
+    if fetch_result.returncode != 0:
+        raise HTTPException(
+            status_code=502,
+            detail=git_log_text(fetch_result, "公開upstreamを取得できませんでした。")
+        )
+    commit_result = run_tool_updater("rev-parse", "FETCH_HEAD")
+    if commit_result.returncode != 0:
+        raise HTTPException(status_code=500, detail="取得したバージョンを確認できませんでした。")
+    return commit_result.stdout.strip()
+
+
+def is_tool_update_path(path: str) -> bool:
+    """upstreamから上書きしてよいツール本体ファイルだけを許可する。"""
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized in TOOL_UPDATE_FILES or normalized.startswith(TOOL_UPDATE_DIRECTORIES)
+
+
+def read_tool_archive() -> dict[str, tuple[bytes, int]]:
+    """FETCH_HEADから安全な通常ファイルだけを読み出す。"""
+    archive_result = subprocess.run(
+        ["git", "--git-dir", TOOL_UPDATE_GIT_DIR, "archive", "--format=tar", "FETCH_HEAD"],
+        capture_output=True
+    )
+    if archive_result.returncode != 0:
+        detail = archive_result.stderr.decode("utf-8", errors="replace").strip()
+        raise HTTPException(status_code=500, detail=detail or "更新ファイルを展開できませんでした。")
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(archive_result.stdout), mode="r:") as archive:
+        for member in archive.getmembers():
+            path = member.name.replace("\\", "/")
+            if not member.isfile() or not is_tool_update_path(path):
+                continue
+            source = archive.extractfile(member)
+            if source is None:
+                continue
+            files[path] = (source.read(), member.mode & 0o777)
+    return files
+
+
+def get_tool_update_payload() -> dict:
+    """ローカルのツールファイルと公開upstreamを内容比較する。"""
+    commit = fetch_tool_upstream()
+    archive_files = read_tool_archive()
+    changes = []
+    for path, (content, _) in archive_files.items():
+        local_path = resolve_project_path(path)
+        if not os.path.isfile(local_path):
+            changes.append(path)
+            continue
+        with open(local_path, "rb") as local_file:
+            if local_file.read() != content:
+                changes.append(path)
+    return {
+        "update_available": bool(changes),
+        "commit": commit,
+        "changes": sorted(changes),
+        "upstream": TOOL_UPSTREAM_URL,
+        "preserved": ["documents/", "main.tex", "main.pdf"]
+    }
 
 
 
@@ -346,48 +695,381 @@ def get_compile_log(filename: str):
 
 @app.get("/api/git/config")
 def get_git_config():
-    """Get current git user configuration."""
-    name, email = "", ""
-    try:
-        r_name = subprocess.run(
-            git_command("config", "user.name"),
-            capture_output=True, text=True, cwd=ROOT_DIR
-        )
-        name = r_name.stdout.strip()
-        r_email = subprocess.run(
-            git_command("config", "user.email"),
-            capture_output=True, text=True, cwd=ROOT_DIR
-        )
-        email = r_email.stdout.strip()
-    except Exception:
-        pass
-    is_repository = subprocess.run(
-        git_command("rev-parse", "--is-inside-work-tree"),
-        capture_output=True, text=True, cwd=ROOT_DIR
-    ).returncode == 0
-    return {"name": name, "email": email, "is_repository": is_repository}
+    """文書専用Gitリポジトリの設定と利用状態を返す。"""
+    ensure_git_available()
+    os.makedirs(DOCUMENTS_DIR, exist_ok=True)
+    is_repository = is_documents_repository()
+    name, email, remote_url = "", "", ""
+    if is_repository:
+        name = run_git("config", "user.name").stdout.strip()
+        email = run_git("config", "user.email").stdout.strip()
+        remote_url = run_git("remote", "get-url", "origin").stdout.strip()
+    return {
+        "name": name,
+        "email": email,
+        "remote_url": remote_url,
+        "is_repository": is_repository,
+        "git_available": True,
+        "repository_path": "documents"
+    }
 
 @app.post("/api/git/config")
 def set_git_config(req: GitConfigRequest):
-    """Set git user configuration."""
+    """文書専用リポジトリを初期化し、ユーザー情報とremoteを設定する。"""
+    ensure_git_available()
     name = req.name.strip()
     email = req.email.strip()
+    remote_url = req.remote_url.strip()
     if not name:
         raise HTTPException(status_code=400, detail="User name is required")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise HTTPException(status_code=400, detail="Valid email address is required")
+    if remote_url and not re.fullmatch(
+        r"(https://github\.com/[^/\s]+/[^/\s]+(?:\.git)?|git@github\.com:[^/\s]+/[^/\s]+(?:\.git)?)",
+        remote_url
+    ):
+        raise HTTPException(status_code=400, detail="GitHub repository URL is invalid")
     try:
-        repository_check = subprocess.run(
-            git_command("rev-parse", "--is-inside-work-tree"),
-            capture_output=True, cwd=ROOT_DIR
+        os.makedirs(DOCUMENTS_DIR, exist_ok=True)
+        if not is_documents_repository():
+            run_git("init", check=True)
+        run_git("config", "user.name", name, check=True)
+        run_git("config", "user.email", email, check=True)
+        current_remote = run_git("remote", "get-url", "origin")
+        if remote_url:
+            action = "set-url" if current_remote.returncode == 0 else "add"
+            run_git("remote", action, "origin", remote_url, check=True)
+        return {"status": "success", "repository_path": "documents"}
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or e.stdout or str(e)).strip()
+        raise HTTPException(status_code=500, detail=detail)
+
+
+@app.get("/api/git/status")
+def get_git_status():
+    """Source Control画面用のGit状態を返す。"""
+    return get_git_status_payload()
+
+
+def format_git_diff_for_editor(raw_diff: str, full_path: str) -> str:
+    """Gitメタ情報を除き、実際のファイル内容差分だけを返す。"""
+    content_lines = []
+    inside_hunk = False
+    for line in raw_diff.replace("\r\n", "\n").split("\n"):
+        if line.startswith("@@"):
+            if content_lines and content_lines[-1] != "":
+                content_lines.append("")
+            inside_hunk = True
+            continue
+        if not inside_hunk or line.startswith("\\ No newline at end of file"):
+            continue
+        content_lines.append(line)
+
+    while content_lines and content_lines[-1] == "":
+        content_lines.pop()
+    if content_lines:
+        return "\n".join(content_lines)
+    if "new file mode" in raw_diff and os.path.isfile(full_path) and os.path.getsize(full_path) == 0:
+        return "新規の空ファイルです。内容差分はありません。"
+    if "deleted file mode" in raw_diff:
+        return "空ファイルが削除されています。内容差分はありません。"
+    if "Binary files" in raw_diff:
+        return "バイナリファイルが変更されています。内容差分は表示できません。"
+    return "内容差分はありません。"
+
+
+@app.get("/api/git/diff")
+def get_git_diff(path: str):
+    """選択ファイルのHEADとの差分をエディタ表示用に返す。"""
+    require_documents_repository()
+    normalized_path = validate_git_paths([path])[0]
+    has_head = run_git("rev-parse", "--verify", "HEAD").returncode == 0
+    if has_head:
+        result = run_git(
+            "diff", "--no-ext-diff", "--no-color", "HEAD", "--", normalized_path
         )
-        if repository_check.returncode != 0:
-            subprocess.run(git_command("init"), check=True, cwd=ROOT_DIR)
-        subprocess.run(git_command("config", "user.name", name), check=True, cwd=ROOT_DIR)
-        subprocess.run(git_command("config", "user.email", email), check=True, cwd=ROOT_DIR)
-        return {"status": "success"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    else:
+        result = run_git(
+            "diff", "--cached", "--no-ext-diff", "--no-color", "--", normalized_path
+        )
+    if result.returncode not in (0, 1):
+        raise HTTPException(status_code=500, detail=git_log_text(result, "Git diff failed"))
+    diff = result.stdout
+    full_path = os.path.join(DOCUMENTS_DIR, normalized_path)
+    if not diff and os.path.isfile(full_path):
+        untracked_result = subprocess.run(
+            [
+                "git", "-c", f"safe.directory={DOCUMENTS_DIR}",
+                "diff", "--no-index", "--no-color", "--", "/dev/null", normalized_path
+            ],
+            cwd=DOCUMENTS_DIR,
+            capture_output=True,
+            text=True
+        )
+        if untracked_result.returncode in (0, 1):
+            diff = untracked_result.stdout
+    return {
+        "path": normalized_path,
+        "diff": format_git_diff_for_editor(diff, full_path),
+        "git_log": diff,
+        "read_only": True
+    }
+
+
+@app.post("/api/git/stage")
+def stage_git_paths(request: GitPathsRequest):
+    """選択された変更だけをステージする。"""
+    require_documents_repository()
+    paths = validate_git_paths(request.paths)
+    deleted_paths = [
+        path for path in paths
+        if not os.path.exists(os.path.join(DOCUMENTS_DIR, path))
+    ]
+    result = run_git("add", "--", *paths)
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "git add failed"))
+    return {
+        "status": "success",
+        "log": format_stage_log(result, paths, deleted_paths),
+        "git": get_git_status_payload()
+    }
+
+
+@app.post("/api/git/unstage")
+def unstage_git_paths(request: GitPathsRequest):
+    """選択された変更をステージから外す。"""
+    require_documents_repository()
+    paths = validate_git_paths(request.paths)
+    has_head = run_git("rev-parse", "--verify", "HEAD").returncode == 0
+    args = ("restore", "--staged", "--", *paths) if has_head else ("rm", "--cached", "--", *paths)
+    result = run_git(*args)
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "unstage failed"))
+    return {
+        "status": "success",
+        "log": format_unstage_log(result, len(paths)),
+        "git": get_git_status_payload()
+    }
+
+
+@app.post("/api/git/commit")
+def commit_git_changes(request: GitCommitRequest):
+    """ステージ済みの変更をコミットする。"""
+    require_documents_repository()
+    message = request.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="コミットメッセージを入力してください。")
+    staged_result = run_git("diff", "--cached", "--quiet")
+    if staged_result.returncode == 0:
+        raise HTTPException(status_code=409, detail="ステージ済みの変更がありません。")
+    if staged_result.returncode != 1:
+        raise HTTPException(status_code=500, detail=git_log_text(staged_result, "Git diff failed"))
+    result = run_git("commit", "-m", message)
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "git commit failed"))
+    return {
+        "status": "success",
+        "log": git_log_text(result, "コミットしました。"),
+        "git": get_git_status_payload()
+    }
+
+
+@app.post("/api/git/push")
+def push_git_changes():
+    """現在のブランチをoriginへpushする。SSH鍵は永続領域から利用する。"""
+    require_documents_repository()
+    remote_result = run_git("remote", "get-url", "origin")
+    if remote_result.returncode != 0:
+        raise HTTPException(status_code=409, detail="GitHubリポジトリURLを先に設定してください。")
+    head_result = run_git("rev-parse", "--verify", "HEAD")
+    if head_result.returncode != 0:
+        raise HTTPException(status_code=409, detail="pushするコミットがありません。")
+    branch_result = run_git("symbolic-ref", "--quiet", "--short", "HEAD")
+    if branch_result.returncode != 0:
+        raise HTTPException(status_code=409, detail="現在のブランチを特定できません。")
+    branch = branch_result.stdout.strip()
+    upstream_result = run_git(
+        "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+    )
+    args = ("push",) if upstream_result.returncode == 0 else (
+        "push", "--set-upstream", "origin", f"HEAD:{branch}"
+    )
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        result = run_git(*args, env=env, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Git pushが120秒以内に完了しませんでした。")
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "git push failed"))
+    return {
+        "status": "success",
+        "log": git_log_text(result, "pushしました。"),
+        "git": get_git_status_payload()
+    }
+
+
+@app.post("/api/git/pull")
+def pull_git_changes():
+    """作業内容を壊さないfast-forward限定でoriginからpullする。"""
+    require_documents_repository()
+    remote_result = run_git("remote", "get-url", "origin")
+    if remote_result.returncode != 0:
+        raise HTTPException(status_code=409, detail="GitHubリポジトリURLを先に設定してください。")
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        result = run_git("pull", "--ff-only", env=env, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Git pullが120秒以内に完了しませんでした。")
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "git pull failed"))
+    return {
+        "status": "success",
+        "log": git_log_text(result, "最新状態を取得しました。"),
+        "git": get_git_status_payload()
+    }
+
+
+@app.get("/api/git/ssh")
+def get_git_ssh_status():
+    """永続SSH鍵の設定状況を返す。"""
+    ensure_ssh_directory()
+    return get_ssh_status_payload()
+
+
+@app.post("/api/git/ssh/generate")
+def generate_git_ssh_key():
+    """GitHub用ed25519鍵を生成する。既存鍵は上書きしない。"""
+    ensure_git_available()
+    ensure_ssh_directory()
+    if os.path.exists(SSH_PRIVATE_KEY) or os.path.exists(SSH_PUBLIC_KEY):
+        raise HTTPException(status_code=409, detail="SSH鍵は既に存在します。既存鍵を使用してください。")
+    email_result = run_git("config", "user.email") if is_documents_repository() else None
+    comment = (
+        email_result.stdout.strip()
+        if email_result is not None and email_result.returncode == 0 and email_result.stdout.strip()
+        else "latex-local-editor"
+    )
+    result = subprocess.run(
+        [
+            "ssh-keygen", "-t", "ed25519", "-C", comment,
+            "-f", SSH_PRIVATE_KEY, "-N", ""
+        ],
+        capture_output=True,
+        text=True
+    )
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "SSH鍵を生成できませんでした。"))
+    os.chmod(SSH_PRIVATE_KEY, 0o600)
+    os.chmod(SSH_PUBLIC_KEY, 0o644)
+    return {
+        "status": "success",
+        "log": git_log_text(result, "SSH鍵を生成しました。秘密鍵は永続ボリュームに保存しました。"),
+        "ssh": get_ssh_status_payload()
+    }
+
+
+@app.post("/api/git/ssh/test")
+def test_git_ssh_connection():
+    """GitHubへSSH認証できるか確認し、ホスト鍵をknown_hostsへ保存する。"""
+    ensure_ssh_directory()
+    if not os.path.isfile(SSH_PRIVATE_KEY):
+        raise HTTPException(status_code=409, detail="先にSSH鍵を生成してください。")
+    try:
+        result = subprocess.run(
+            [
+                "ssh", "-T",
+                "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "ConnectTimeout=15",
+                "git@github.com"
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20
+        )
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="GitHub SSH接続が20秒以内に完了しませんでした。")
+    log = git_log_text(result, "GitHubから応答がありませんでした。")
+    if "successfully authenticated" not in log:
+        raise HTTPException(status_code=500, detail=log)
+    return {"status": "success", "log": log, "ssh": get_ssh_status_payload()}
+
+
+@app.get("/api/tool-update/check")
+def check_tool_update():
+    """公開upstreamとの差分を確認する。GitHubの書き込み権限は不要。"""
+    return get_tool_update_payload()
+
+
+@app.post("/api/tool-update/apply")
+def apply_tool_update():
+    """文書を除くツール本体ファイルだけを公開upstream版へ更新する。"""
+    payload = get_tool_update_payload()
+    if not payload["update_available"]:
+        return {
+            "status": "success",
+            "log": "既に最新版です。",
+            **payload
+        }
+    archive_files = read_tool_archive()
+    update_paths = [path for path in payload["changes"] if path in archive_files]
+    # server.pyは最後に置換し、自動リロードによる応答中断を避ける。
+    update_paths.sort(key=lambda path: path == "server.py")
+    for path in update_paths:
+        content, mode = archive_files[path]
+        destination = resolve_project_path(path)
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=os.path.dirname(destination), delete=False
+        ) as temporary:
+            temporary.write(content)
+            temporary_path = temporary.name
+        os.chmod(temporary_path, mode or 0o644)
+        os.replace(temporary_path, destination)
+    return {
+        "status": "success",
+        "log": (
+            f"{len(update_paths)}件のツールファイルを更新しました。\n"
+            "documents/、main.tex、main.pdfは変更していません。\n"
+            "Dockerfile等の反映にはstart.batから再起動してください。"
+        ),
+        "commit": payload["commit"],
+        "changes": update_paths,
+        "restart_required": True
+    }
+
+
+@app.post("/api/git/undo-commit")
+def undo_last_git_commit():
+    """未pushの直前コミットだけを取り消し、変更はステージ済みで保持する。"""
+    require_documents_repository()
+    head_result = run_git("rev-parse", "--verify", "HEAD")
+    if head_result.returncode != 0:
+        raise HTTPException(status_code=409, detail="取り消せるコミットがありません。")
+    upstream_result = run_git(
+        "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+    )
+    if upstream_result.returncode == 0:
+        ahead_result = run_git("rev-list", "--count", f"{upstream_result.stdout.strip()}..HEAD")
+        if ahead_result.returncode != 0 or ahead_result.stdout.strip() == "0":
+            raise HTTPException(
+                status_code=409,
+                detail="push済みコミットは安全のため自動で取り消しません。"
+            )
+    parent_result = run_git("rev-parse", "--verify", "HEAD^")
+    if parent_result.returncode == 0:
+        result = run_git("reset", "--soft", "HEAD^")
+    else:
+        result = run_git("update-ref", "-d", "HEAD")
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=git_log_text(result, "commit undo failed"))
+    return {
+        "status": "success",
+        "log": "直前コミットを取り消しました。変更内容はステージ済みで保持しています。",
+        "git": get_git_status_payload()
+    }
 
 
 

@@ -9,6 +9,8 @@ let resizer, editorContainer, previewContainer;
 let contextDirectory = ".";
 let contextTargetPath = null;
 let contextTargetType = null;
+let gitIsRepository = false;
+let gitDiffHighlightedLines = [];
 const expandedFolderStorageKey = 'latex_expanded_folders';
 const lastFileStorageKey = 'latex_last_open_file';
 const openTabsStorageKey = 'latex_open_tabs';
@@ -177,6 +179,18 @@ window.onload = () => {
 
     });
     const editorWrapper = editor.getWrapperElement();
+    editorWrapper.addEventListener('dragover', (event) => {
+        if (event.dataTransfer.types.includes('application/x-latex-image-path')) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+        }
+    });
+    editorWrapper.addEventListener('drop', (event) => {
+        const imagePath = event.dataTransfer.getData('application/x-latex-image-path');
+        if (!imagePath) return;
+        event.preventDefault();
+        insertExistingImage(imagePath);
+    });
     editorWrapper.addEventListener('focusout', () => {
         if (document.getElementById('auto-save-check').checked && !editor.isClean()) {
             saveFile(true);
@@ -344,6 +358,14 @@ function renderTree(node, container, prefix) {
             contentDiv.dataset.path = fullPath;
             contentDiv.dataset.type = "file";
             contentDiv.onclick = () => openFile(fullPath);
+            if (isImageFile(fullPath)) {
+                contentDiv.draggable = true;
+                contentDiv.title = 'エディタへドラッグして画像を挿入';
+                contentDiv.addEventListener('dragstart', (event) => {
+                    event.dataTransfer.setData('application/x-latex-image-path', fullPath);
+                    event.dataTransfer.effectAllowed = 'copy';
+                });
+            }
             li.appendChild(contentDiv);
         }
         container.appendChild(li);
@@ -550,12 +572,15 @@ function escapeHtml(text) {
 }
 
 async function openFile(path) {
+    clearGitDiffHighlighting();
     if (currentFilePath === path) {
         renderOpenTabs();
         return;
     }
 
     if (isImageFile(path)) {
+        editor.setOption('readOnly', true);
+        editor.setOption('mode', 'text/plain');
         editor.setValue("--- Image Preview ---");
         editor.markClean();
         currentFilePath = path;
@@ -574,6 +599,8 @@ async function openFile(path) {
     }
 
     if (path.endsWith('.pdf')) {
+        editor.setOption('readOnly', true);
+        editor.setOption('mode', 'text/plain');
         editor.setValue("--- PDF Preview ---");
         editor.markClean();
         currentFilePath = path;
@@ -595,6 +622,8 @@ async function openFile(path) {
     const res = await fetch(`/api/files/${encodeFilePath(path)}`);
     if (res.ok) {
         const data = await res.json();
+        editor.setOption('readOnly', false);
+        editor.setOption('mode', path.endsWith('.bib') ? 'text/plain' : (isMarkdownFile(path) ? 'markdown' : 'stex'));
         editor.setValue(data.content);
         editor.markClean();
         currentFilePath = path;
@@ -749,10 +778,13 @@ function updateButtonStates(path) {
     else {
         actionButtons.forEach(btn => {
             if (btn === refBtn) {
-                btn.disabled = true;
-                btn.style.opacity = '0.4';
-                btn.style.cursor = 'not-allowed';
-                btn.title = ".bibファイル以外では使用できません";
+                const enabled = path.endsWith('.tex');
+                btn.disabled = !enabled;
+                btn.style.opacity = enabled ? '1' : '0.4';
+                btn.style.cursor = enabled ? 'pointer' : 'not-allowed';
+                btn.title = enabled
+                    ? "BibTeXまたは直接記述で引用を追加します"
+                    : ".texまたは.bibファイルで使用できます";
             } else {
                 btn.disabled = false;
                 btn.style.opacity = '1';
@@ -1313,13 +1345,78 @@ function triggerInsertImage() {
     document.getElementById('image-insert').click();
 }
 
+function getCurrentFileDirectory() {
+    if (!currentFilePath || !currentFilePath.includes('/')) return ".";
+    return currentFilePath.slice(0, currentFilePath.lastIndexOf('/'));
+}
+
+function getImageDirectory() {
+    const directory = getCurrentFileDirectory();
+    return directory === "." ? "images" : `${directory}/images`;
+}
+
+function relativePath(fromDirectory, targetPath) {
+    const fromParts = fromDirectory === "." ? [] : fromDirectory.split('/');
+    const targetParts = targetPath.split('/');
+    while (fromParts.length && targetParts.length && fromParts[0] === targetParts[0]) {
+        fromParts.shift();
+        targetParts.shift();
+    }
+    return [...fromParts.map(() => '..'), ...targetParts].join('/');
+}
+
+function insertImageCode(imagePath) {
+    if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
+        alert('画像を挿入するTeXファイルを開いてください。');
+        return;
+    }
+    const texPath = relativePath(getCurrentFileDirectory(), imagePath);
+    const filename = imagePath.split('/').pop();
+    const label = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
+    const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth]{${texPath}}\n    \\caption{${filename}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
+    editor.getDoc().replaceRange(texCode, editor.getDoc().getCursor());
+    editor.focus();
+}
+
+async function showImageInsertModal() {
+    if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
+        alert('画像を挿入するTeXファイルを開いてください。');
+        return;
+    }
+    const modal = document.getElementById('image-insert-modal');
+    const list = document.getElementById('existing-image-list');
+    modal.style.display = 'block';
+    list.textContent = '画像を読み込んでいます...';
+    try {
+        const res = await fetch('/api/files');
+        const files = await res.json();
+        const images = files.filter(isImageFile);
+        list.innerHTML = '';
+        if (!images.length) {
+            list.textContent = '既存画像はありません。';
+            return;
+        }
+        images.forEach(path => {
+            const button = document.createElement('button');
+            button.className = 'existing-image-item';
+            button.textContent = path;
+            button.onclick = () => insertExistingImage(path);
+            list.appendChild(button);
+        });
+    } catch (e) {
+        list.textContent = `画像一覧を取得できません: ${e.message}`;
+    }
+}
+
+function insertExistingImage(path) {
+    insertImageCode(path);
+    closeModal('image-insert-modal');
+}
+
 async function insertImage(input) {
     const file = input.files[0];
     if (!file) return;
-    let targetDir = ".";
-    if (currentFilePath && currentFilePath.includes('/')) {
-        targetDir = currentFilePath.substring(0, currentFilePath.lastIndexOf('/'));
-    }
+    const targetDir = getImageDirectory();
 
     const formData = new FormData();
     formData.append('file', file);
@@ -1330,13 +1427,9 @@ async function insertImage(input) {
     if (res.ok) {
         const data = await res.json();
         loadFiles();
-        const doc = editor.getDoc();
-        const cursor = doc.getCursor();
-        const filename = data.filename || file.name;
-
-        const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth]{${filename}}\n    \\caption{${filename}}\n    \\label{fig:${filename}}\n\\end{figure}\n`;
-        doc.replaceRange(texCode, cursor);
+        insertImageCode(data.path);
         input.value = '';
+        closeModal('image-insert-modal');
     } else {
         let errMsg = 'Image upload failed';
         try {
@@ -1379,21 +1472,26 @@ async function insertSideBySide(input) {
     const file1 = files[0];
     const file2 = files[1];
 
-    let targetDir = ".";
-    if (currentFilePath && currentFilePath.includes('/')) {
-        targetDir = currentFilePath.substring(0, currentFilePath.lastIndexOf('/'));
-    }
+    const targetDir = getImageDirectory();
     const formData = new FormData();
     formData.append('file', file1);
     formData.append('directory', targetDir);
     const res1 = await fetch('/api/upload', { method: 'POST', body: formData });
-    const data1 = await res1.json();
+    const data1 = await readResponseData(res1);
+    if (!res1.ok) {
+        alert(`Image upload failed: ${data1.detail || res1.statusText}`);
+        return;
+    }
 
     const formData2 = new FormData();
     formData2.append('file', file2);
     formData2.append('directory', targetDir);
     const res2 = await fetch('/api/upload', { method: 'POST', body: formData2 });
-    const data2 = await res2.json();
+    const data2 = await readResponseData(res2);
+    if (!res2.ok) {
+        alert(`Image upload failed: ${data2.detail || res2.statusText}`);
+        return;
+    }
 
     loadFiles();
 
@@ -1402,18 +1500,20 @@ async function insertSideBySide(input) {
 
     const file1Name = data1.filename || file1.name;
     const file2Name = data2.filename || file2.name;
+    const file1Path = relativePath(getCurrentFileDirectory(), data1.path);
+    const file2Path = relativePath(getCurrentFileDirectory(), data2.path);
     const texCode = `
 \\begin{figure}[htbp]
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
-    \\includegraphics[width=\\linewidth]{${file1Name}}
+    \\includegraphics[width=\\linewidth]{${file1Path}}
     \\caption{${file1Name}}
     \\label{fig:${file1Name}}
   \\end{minipage}
   \\hfill
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
-    \\includegraphics[width=\\linewidth]{${file2Name}}
+    \\includegraphics[width=\\linewidth]{${file2Path}}
     \\caption{${file2Name}}
     \\label{fig:${file2Name}}
   \\end{minipage}
@@ -1503,8 +1603,8 @@ function showListModal() {
     document.getElementById('modal-confirm-btn').onclick = insertList;
 }
 
-function showRefModal() {
-    document.getElementById('modal-title').textContent = '引用の追加 (BibTeX)';
+async function showRefModal() {
+    document.getElementById('modal-title').textContent = '引用の追加';
     document.getElementById('table-inputs').style.display = 'none';
     document.getElementById('list-inputs').style.display = 'none';
     document.getElementById('ref-inputs').style.display = 'block';
@@ -1519,7 +1619,45 @@ function showRefModal() {
         if (el) el.value = '';
     });
     document.getElementById('ref-type').value = 'article';
+    const bibSelect = document.getElementById('ref-bib-file');
+    bibSelect.innerHTML = '';
+    try {
+        const res = await fetch('/api/files');
+        const files = await res.json();
+        const bibFiles = files.filter(path => path.endsWith('.bib'));
+        bibFiles.forEach(path => {
+            const option = document.createElement('option');
+            option.value = path;
+            option.textContent = path;
+            option.selected = path === currentFilePath;
+            bibSelect.appendChild(option);
+        });
+        document.getElementById('ref-use-bib').checked = bibFiles.length > 0;
+    } catch (e) {
+        document.getElementById('ref-use-bib').checked = false;
+    }
+    updateRefStorageMode();
     updateRefFields();
+}
+
+function updateRefStorageMode() {
+    const useBib = document.getElementById('ref-use-bib').checked;
+    const bibSelect = document.getElementById('ref-bib-file');
+    const hasBib = bibSelect.options.length > 0;
+    document.getElementById('ref-bib-file-group').style.display = useBib ? 'flex' : 'none';
+    document.getElementById('modal-title').textContent =
+        useBib ? '引用の追加 (BibTeX)' : '引用の追加 (TeXへ直接記述)';
+    const confirmButton = document.getElementById('modal-confirm-btn');
+    confirmButton.disabled = useBib && !hasBib;
+    if (useBib && !hasBib) {
+        showModalTips('tip-ref');
+        document.getElementById('tip-ref').innerHTML =
+            '<strong>.bibファイルがありません。</strong> チェックを外してTeXへ直接記述するか、先に.bibファイルを作成してください。';
+    } else {
+        document.getElementById('tip-ref').innerHTML = useBib
+            ? '<strong>BibTeX:</strong> 選択した.bibファイルの末尾へ文献エントリを追加します。'
+            : '<strong>直接記述:</strong> 現在の.texへ <code>\\\\bibitem{key}</code> を挿入します。thebibliography環境内で使用してください。';
+    }
 }
 
 function updateRefFields() {
@@ -1591,7 +1729,7 @@ function insertList() {
     closeModal('input-modal');
 }
 
-function insertRef() {
+async function insertRef() {
     const type = document.getElementById('ref-type').value;
     const title = document.getElementById('ref-title').value.trim();
     const author = document.getElementById('ref-author').value.trim();
@@ -1634,7 +1772,69 @@ function insertRef() {
         bibCode += `}\n`;
     }
 
-    insertText(bibCode);
+    const useBib = document.getElementById('ref-use-bib').checked;
+    if (useBib) {
+        const bibPath = document.getElementById('ref-bib-file').value;
+        if (!bibPath) {
+            alert(".bibファイルを選択してください。");
+            return;
+        }
+        const readResponse = await fetch(`/api/files/${encodeFilePath(bibPath)}`);
+        const readData = await readResponseData(readResponse);
+        if (!readResponse.ok) {
+            alert(`.bibファイルを読み込めません: ${readData.detail || readResponse.statusText}`);
+            return;
+        }
+        const nextContent = `${readData.content.trimEnd()}\n\n${bibCode}`;
+        const saveResponse = await fetch(`/api/files/${encodeFilePath(bibPath)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: bibPath, content: nextContent })
+        });
+        const saveData = await readResponseData(saveResponse);
+        if (!saveResponse.ok) {
+            alert(`.bibファイルへ保存できません: ${saveData.detail || saveResponse.statusText}`);
+            return;
+        }
+        if (currentFilePath === bibPath) {
+            editor.setValue(nextContent);
+            editor.markClean();
+        }
+    } else {
+        if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
+            alert("直接記述する.texファイルを開いてください。");
+            return;
+        }
+        const journal = document.getElementById('ref-journal').value.trim();
+        const volume = document.getElementById('ref-volume').value.trim();
+        const number = document.getElementById('ref-number').value.trim();
+        const pages = document.getElementById('ref-pages').value.trim();
+        const url = document.getElementById('ref-url').value.trim();
+        const details = [
+            author,
+            `「${title}」`,
+            journal ? `\\textit{${journal}}` : '',
+            volume ? `vol. ${volume}` : '',
+            number ? `no. ${number}` : '',
+            pages ? `pp. ${pages}` : '',
+            year,
+            url ? `\\url{${url}}` : ''
+        ].filter(Boolean).join(', ');
+        const entry = `\\bibitem{${key}} ${details}.\n`;
+        const documentText = editor.getValue();
+        const endMarker = '\\end{thebibliography}';
+        const bibliographyEnd = documentText.indexOf(endMarker);
+        if (bibliographyEnd >= 0) {
+            editor.getDoc().replaceRange(
+                entry,
+                editor.getDoc().posFromIndex(bibliographyEnd)
+            );
+        } else {
+            insertText(
+                `\\begin{thebibliography}{99}\n${entry}\\end{thebibliography}\n`
+            );
+        }
+    }
     closeModal('input-modal');
 }
 
@@ -1752,38 +1952,472 @@ function insertNewPage() {
 async function showGitConfigModal() {
     document.getElementById('git-config-modal').style.display = 'block';
     document.getElementById('git-config-status').textContent = '設定を読み込んでいます...';
+    clearGitLog();
     try {
         const res = await fetch('/api/git/config');
-        const data = await res.json();
+        const data = await readResponseData(res);
         if (!res.ok) throw new Error(data.detail || '設定を読み込めませんでした。');
+        gitIsRepository = Boolean(data.is_repository);
         document.getElementById('git-user-name').value = data.name || '';
         document.getElementById('git-user-email').value = data.email || '';
+        document.getElementById('git-remote-url').value = data.remote_url || '';
         document.getElementById('git-config-status').textContent =
-            data.is_repository ? 'Gitリポジトリを使用中' : '保存時にGitリポジトリを初期化します';
+            data.is_repository
+                ? `${data.repository_path}/ はGitリポジトリとして設定済みです`
+                : `${data.repository_path}/ を保存時に初期化します`;
+        if (gitIsRepository) {
+            showGitSourcePanel();
+            await loadGitStatus();
+        } else {
+            showGitSetupPanel(false);
+        }
     } catch (e) {
         document.getElementById('git-config-status').textContent = `エラー: ${e.message}`;
+        showGitSetupPanel(false);
+        showGitLog(`Git設定の読み込みに失敗しました。\n${e.message}`, true);
     }
+}
+
+function showGitSetupPanel(allowCancel = true) {
+    document.getElementById('git-setup-panel').style.display = 'flex';
+    document.getElementById('git-setup-actions').style.display = 'block';
+    document.getElementById('git-source-panel').style.display = 'none';
+    document.getElementById('git-setup-cancel').style.display =
+        allowCancel && gitIsRepository ? 'inline-block' : 'none';
+}
+
+function showGitSourcePanel() {
+    if (!gitIsRepository) return;
+    document.getElementById('git-setup-panel').style.display = 'none';
+    document.getElementById('git-setup-actions').style.display = 'none';
+    document.getElementById('git-source-panel').style.display = 'block';
+    loadGitSshStatus();
 }
 
 async function saveGitConfig() {
     const name = document.getElementById('git-user-name').value.trim();
     const email = document.getElementById('git-user-email').value.trim();
+    const remote_url = document.getElementById('git-remote-url').value.trim();
     const status = document.getElementById('git-config-status');
     status.textContent = '保存しています...';
     try {
         const res = await fetch('/api/git/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, email })
+            body: JSON.stringify({ name, email, remote_url })
         });
-        const data = await res.json();
+        const data = await readResponseData(res);
         if (res.ok) {
-            closeModal('git-config-modal');
-            alert('Git設定を保存しました。');
+            gitIsRepository = true;
+            document.getElementById('git-config-status').textContent = 'Git設定を保存しました。';
+            showGitLog('Git初期設定を保存しました。');
+            showGitSourcePanel();
+            await loadGitStatus();
         } else {
             status.textContent = `エラー: ${data.detail || '保存できませんでした。'}`;
+            showGitLog(data.detail || 'Git設定を保存できませんでした。', true);
         }
     } catch (e) {
         status.textContent = `エラー: ${e.message}`;
+        showGitLog(e.message, true);
+    }
+}
+
+async function loadGitStatus() {
+    const list = document.getElementById('git-change-list');
+    list.textContent = '変更を読み込んでいます...';
+    try {
+        const res = await fetch('/api/git/status');
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || 'Git状態を取得できませんでした。');
+        renderGitStatus(data);
+    } catch (e) {
+        list.textContent = '変更を取得できません。';
+        showGitLog(`Git状態の取得に失敗しました。\n${e.message}`, true);
+    }
+}
+
+function renderGitStatus(data) {
+    document.getElementById('git-branch-label').textContent = `branch: ${data.branch || '(未作成)'}`;
+    document.getElementById('git-sync-label').textContent = data.upstream
+        ? `${data.upstream} より ${data.ahead} commit ahead`
+        : (data.ahead ? `未push ${data.ahead} commit` : 'upstream未設定');
+    document.getElementById('git-last-commit').textContent =
+        data.last_commit ? `最新: ${data.last_commit}` : 'コミットはまだありません。';
+
+    const list = document.getElementById('git-change-list');
+    list.innerHTML = '';
+    if (!data.changes || data.changes.length === 0) {
+        list.textContent = '変更はありません。';
+        return;
+    }
+    data.changes.forEach(change => {
+        const label = document.createElement('label');
+        label.className = 'git-change-item';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'git-change-checkbox';
+        checkbox.value = change.path;
+
+        const status = document.createElement('span');
+        status.className = 'git-change-status';
+        status.textContent = formatGitChangeStatus(change);
+
+        const path = document.createElement('span');
+        path.className = 'git-change-path';
+        path.textContent = change.original_path
+            ? `${change.original_path} → ${change.path}`
+            : change.path;
+        path.title = 'クリックしてGit差分をエディタに表示';
+        path.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            previewGitDiff(change.path);
+        };
+
+        const state = document.createElement('span');
+        state.className = change.staged ? 'git-state-staged' : 'git-state-unstaged';
+        state.textContent = change.staged
+            ? (change.unstaged ? 'staged + modified' : 'staged')
+            : 'unstaged';
+
+        label.append(checkbox, status, path, state);
+        list.appendChild(label);
+    });
+}
+
+async function previewGitDiff(path) {
+    try {
+        const res = await fetch(`/api/git/diff?path=${encodeURIComponent(path)}`);
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || 'Git差分を取得できませんでした。');
+        currentFilePath = null;
+        editor.setOption('readOnly', true);
+        editor.setOption('mode', 'text/x-diff');
+        editor.setValue(data.diff);
+        editor.markClean();
+        applyGitDiffHighlighting(data.diff);
+        const currentFile = document.getElementById('current-file');
+        currentFile.innerHTML = `
+            <i class="fas fa-code-branch"></i>
+            <span>Git Diff: ${escapeHtml(data.path)}</span>
+            <span class="git-diff-legend">
+                <span class="git-diff-legend-deleted">削除</span>
+                <span class="git-diff-legend-modified">変更</span>
+                <span class="git-diff-legend-added">追加</span>
+            </span>`;
+        currentFile.title = `Git Diff: ${data.path}（読み取り専用）`;
+        resetSaveButton();
+        closeModal('git-config-modal');
+        editor.focus();
+    } catch (e) {
+        showGitLog(`Git差分の取得に失敗しました。\n${e.message}`, true);
+    }
+}
+
+function classifyGitDiffLines(diffText) {
+    const lines = diffText.replace(/\r\n/g, '\n').split('\n');
+    const classes = new Array(lines.length).fill(null);
+    let index = 0;
+
+    while (index < lines.length) {
+        const line = lines[index];
+        if (line.startsWith('@@')) {
+            classes[index] = 'git-diff-hunk-line';
+            index += 1;
+            continue;
+        }
+        const isDeleted = line.startsWith('-') && !line.startsWith('---');
+        const isAdded = line.startsWith('+') && !line.startsWith('+++');
+        if (!isDeleted && !isAdded) {
+            index += 1;
+            continue;
+        }
+
+        const block = [];
+        let hasDeleted = false;
+        let hasAdded = false;
+        while (index < lines.length) {
+            const blockLine = lines[index];
+            const deleted = blockLine.startsWith('-') && !blockLine.startsWith('---');
+            const added = blockLine.startsWith('+') && !blockLine.startsWith('+++');
+            if (!deleted && !added) break;
+            block.push(index);
+            hasDeleted = hasDeleted || deleted;
+            hasAdded = hasAdded || added;
+            index += 1;
+        }
+
+        const className = hasDeleted && hasAdded
+            ? 'git-diff-modified-line'
+            : (hasDeleted ? 'git-diff-deleted-line' : 'git-diff-added-line');
+        block.forEach(lineIndex => {
+            classes[lineIndex] = className;
+        });
+    }
+    return classes;
+}
+
+function applyGitDiffHighlighting(diffText) {
+    clearGitDiffHighlighting();
+    classifyGitDiffLines(diffText).forEach((className, lineNumber) => {
+        if (!className) return;
+        const lineHandle = editor.getLineHandle(lineNumber);
+        if (!lineHandle) return;
+        editor.addLineClass(lineHandle, 'background', className);
+        gitDiffHighlightedLines.push({ lineHandle, className });
+    });
+}
+
+function clearGitDiffHighlighting() {
+    if (!editor) return;
+    gitDiffHighlightedLines.forEach(({ lineHandle, className }) => {
+        editor.removeLineClass(lineHandle, 'background', className);
+    });
+    gitDiffHighlightedLines = [];
+}
+
+function formatGitChangeStatus(change) {
+    const status = change.staged ? change.index_status : change.worktree_status;
+    const labels = {
+        '?': 'U',
+        'A': 'A',
+        'M': 'M',
+        'D': 'D',
+        'R': 'R',
+        'C': 'C',
+        'U': '!'
+    };
+    return labels[status] || status || '?';
+}
+
+function selectedGitPaths() {
+    return Array.from(document.querySelectorAll('.git-change-checkbox:checked'))
+        .map(checkbox => checkbox.value);
+}
+
+function setAllGitChangesSelected(selected) {
+    document.querySelectorAll('.git-change-checkbox').forEach(checkbox => {
+        checkbox.checked = selected;
+    });
+}
+
+async function runGitJsonAction(url, body = {}) {
+    try {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await readResponseData(res);
+        if (!res.ok) {
+            showGitLog(data.detail || `${res.status} ${res.statusText}`, true);
+            return null;
+        }
+        showGitLog(data.log || 'Git操作が完了しました。');
+        if (data.git) renderGitStatus(data.git);
+        return data;
+    } catch (e) {
+        showGitLog(`Git APIへの接続に失敗しました。\n${e.message}`, true);
+        return null;
+    }
+}
+
+async function stageSelectedGitFiles() {
+    const paths = selectedGitPaths();
+    if (!paths.length) {
+        showGitLog('ステージするファイルを選択してください。', true);
+        return;
+    }
+    await runGitJsonAction('/api/git/stage', { paths });
+}
+
+async function unstageSelectedGitFiles() {
+    const paths = selectedGitPaths();
+    if (!paths.length) {
+        showGitLog('ステージ解除するファイルを選択してください。', true);
+        return;
+    }
+    await runGitJsonAction('/api/git/unstage', { paths });
+}
+
+async function commitGitChanges() {
+    const message = document.getElementById('git-commit-message').value.trim();
+    const data = await runGitJsonAction('/api/git/commit', { message });
+    if (data) document.getElementById('git-commit-message').value = '';
+}
+
+async function pushGitChanges() {
+    return runGitJsonAction('/api/git/push');
+}
+
+async function pullGitChanges() {
+    return runGitJsonAction('/api/git/pull');
+}
+
+async function undoLastGitCommit() {
+    if (!confirm('直前の未pushコミットを取り消します。変更内容はステージ済みで残ります。続行しますか？')) {
+        return;
+    }
+    await runGitJsonAction('/api/git/undo-commit');
+}
+
+function showGitLog(message, isError = false) {
+    const container = document.getElementById('git-log-container');
+    const content = document.getElementById('git-log-content');
+    container.style.display = 'block';
+    content.textContent = message || '';
+    content.classList.toggle('git-log-error', isError);
+}
+
+function clearGitLog() {
+    document.getElementById('git-log-container').style.display = 'none';
+    document.getElementById('git-log-content').textContent = '';
+}
+
+async function copyGitLog() {
+    const content = document.getElementById('git-log-content');
+    const text = content.textContent;
+    if (!text) return;
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (e) {
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+    }
+}
+
+async function loadGitSshStatus() {
+    try {
+        const res = await fetch('/api/git/ssh');
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || 'SSH設定を取得できませんでした。');
+        renderGitSshStatus(data);
+    } catch (e) {
+        showGitLog(`SSH設定の取得に失敗しました。\n${e.message}`, true);
+    }
+}
+
+function renderGitSshStatus(data) {
+    document.getElementById('git-ssh-instructions').textContent = data.instructions || '';
+    document.getElementById('git-ssh-public-key').value = data.public_key || '';
+}
+
+async function generateGitSshKey() {
+    const data = await runGitJsonAction('/api/git/ssh/generate');
+    if (data?.ssh) renderGitSshStatus(data.ssh);
+}
+
+async function testGitSshConnection() {
+    const data = await runGitJsonAction('/api/git/ssh/test');
+    if (data?.ssh) renderGitSshStatus(data.ssh);
+}
+
+async function copyGitSshPublicKey() {
+    const publicKey = document.getElementById('git-ssh-public-key').value;
+    if (!publicKey) {
+        showGitLog('先にSSH鍵を生成してください。', true);
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(publicKey);
+        showGitLog('SSH公開鍵をクリップボードへコピーしました。');
+    } catch (e) {
+        const field = document.getElementById('git-ssh-public-key');
+        field.focus();
+        field.select();
+    }
+}
+
+function showToolUpdateModal() {
+    document.getElementById('tool-update-modal').style.display = 'block';
+    document.getElementById('tool-update-status').textContent =
+        '「アップデートチェック」を押して公開配布元を確認してください。';
+    document.getElementById('tool-update-apply-btn').style.display = 'none';
+    document.getElementById('tool-update-changes').innerHTML = '';
+}
+
+async function checkToolUpdate() {
+    const status = document.getElementById('tool-update-status');
+    const changes = document.getElementById('tool-update-changes');
+    status.textContent = '公開upstreamを確認しています...';
+    changes.innerHTML = '';
+    try {
+        const res = await fetch('/api/tool-update/check');
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || 'アップデートを確認できませんでした。');
+        status.textContent = data.update_available
+            ? `${data.changes.length}件のアップデートがあります。`
+            : '現在のツールは最新版です。';
+        data.changes.forEach(path => {
+            const item = document.createElement('div');
+            item.textContent = path;
+            changes.appendChild(item);
+        });
+        document.getElementById('tool-update-apply-btn').style.display =
+            data.update_available ? 'inline-block' : 'none';
+        showToolUpdateLog(
+            `upstream: ${data.upstream}\ncommit: ${data.commit}\n` +
+            `保持対象: ${data.preserved.join(', ')}`
+        );
+    } catch (e) {
+        status.textContent = 'アップデート確認に失敗しました。';
+        showToolUpdateLog(e.message, true);
+    }
+}
+
+async function applyToolUpdate() {
+    if (!confirm('ツール本体を公開upstream版へ更新します。documents/と論文ファイルは変更しません。続行しますか？')) {
+        return;
+    }
+    document.getElementById('tool-update-status').textContent = 'アップデートを適用しています...';
+    try {
+        const res = await fetch('/api/tool-update/apply', { method: 'POST' });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || 'アップデートを適用できませんでした。');
+        document.getElementById('tool-update-status').textContent =
+            'アップデートを適用しました。start.batから再起動してください。';
+        document.getElementById('tool-update-apply-btn').style.display = 'none';
+        showToolUpdateLog(data.log || 'アップデートが完了しました。');
+    } catch (e) {
+        document.getElementById('tool-update-status').textContent = 'アップデートに失敗しました。';
+        showToolUpdateLog(e.message, true);
+    }
+}
+
+function showToolUpdateLog(message, isError = false) {
+    const container = document.getElementById('tool-update-log-container');
+    const content = document.getElementById('tool-update-log-content');
+    container.style.display = 'block';
+    content.textContent = message || '';
+    content.classList.toggle('git-log-error', isError);
+}
+
+async function copyToolUpdateLog() {
+    const content = document.getElementById('tool-update-log-content');
+    const text = content.textContent;
+    if (!text) return;
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (e) {
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+    }
+}
+
+async function readResponseData(response) {
+    const text = await response.text();
+    if (!text) return {};
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        return { detail: text };
     }
 }
