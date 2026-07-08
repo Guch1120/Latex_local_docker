@@ -14,7 +14,7 @@
 
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
-    <link rel="stylesheet" href="/static/style.css?v=20260701-2">
+    <link rel="stylesheet" href="/static/style.css?v=__STATIC_CACHE_BUSTER__">
 
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/theme/nord.min.css">
@@ -90,6 +90,7 @@
                     <button onclick="insertNewPage()" title="New Page"><i class="fas fa-file-export"></i> +Page</button>
                     <button onclick="showGitConfigModal()" title="Git Config"><i class="fab fa-git-alt"></i> Git</button>
                     <button onclick="showToolUpdateModal()" title="Update Check"><i class="fas fa-cloud-download-alt"></i> Update</button>
+                    <button onclick="showCodexPanel()" id="codex-toggle-btn" title="Codex Chat"><i class="fas fa-robot"></i> Codex</button>
                 </div>
 
                 <div class="toolbar-group">
@@ -158,8 +159,51 @@
                 <div id="resizer" class="resizer"></div>
 
                 <div class="preview-container">
+            <div class="preview-mode-tabs">
+                <button id="preview-mode-pdf-btn" class="preview-mode-btn active" onclick="showPreviewPanel()" title="Preview">
+                    <i class="far fa-file-pdf"></i> Preview
+                </button>
+                <button id="preview-mode-codex-btn" class="preview-mode-btn" onclick="showCodexPanel()" title="Codex Chat">
+                    <i class="fas fa-robot"></i> Codex
+                </button>
+            </div>
+            <div id="preview-panel" class="preview-panel active">
             <iframe id="pdf-preview" src=""></iframe>
             <div id="markdown-preview" class="markdown-preview" style="display: none;"></div>
+            </div>
+            <div id="codex-panel" class="codex-panel">
+                <div class="codex-status-bar">
+                    <span id="codex-login-status">Codex: checking...</span>
+                    <div class="codex-status-actions">
+                        <button id="codex-login-btn" onclick="startCodexLogin()" title="Login to Codex">
+                            <i class="fas fa-right-to-bracket"></i> Login
+                        </button>
+                        <button onclick="refreshCodexLoginStatus()" title="Refresh Codex status">
+                            <i class="fas fa-rotate"></i>
+                        </button>
+                    </div>
+                </div>
+                <div id="codex-login-panel" class="codex-login-panel" style="display: none;">
+                    <div>
+                        <span>Login page is ready</span>
+                        <strong id="codex-login-port">localhost:1455</strong>
+                    </div>
+                    <button onclick="openCodexLoginUrl()" id="codex-open-login-btn">
+                        <i class="fas fa-arrow-up-right-from-square"></i> Open Login
+                    </button>
+                </div>
+                <div id="codex-messages" class="codex-messages">
+                    <div class="codex-message assistant">
+                        GUIからCodexへ編集指示を送れます。現在開いているファイルとカーソル位置も一緒に渡します。
+                    </div>
+                </div>
+                <div class="codex-input-row">
+                    <textarea id="codex-input" rows="3" placeholder="例: 現在の節の文章を自然な日本語に直して"></textarea>
+                    <button id="codex-send-btn" onclick="sendCodexMessage()" title="Send to Codex">
+                        <i class="fas fa-paper-plane"></i>
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -519,7 +563,7 @@
         <button onclick="deleteContextTarget()" data-needs-target><i class="fas fa-trash"></i> Delete</button>
     </div>
 
-    <script src="/static/script.js?v=20260701-2"></script>
+    <script src="/static/script.js?v=__STATIC_CACHE_BUSTER__"></script>
 </body>
 
 </html>

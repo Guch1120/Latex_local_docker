@@ -16,6 +16,9 @@ let gitIsRepository = false;
 let gitDiffHighlightedLines = [];
 let editorAutoScrollTimer = null;
 let editorAutoScrollPointerY = 0;
+let isCodexRunning = false;
+let codexLoginUrl = "";
+let codexLoginPollTimer = null;
 const expandedFolderStorageKey = 'latex_expanded_folders';
 const lastFileStorageKey = 'latex_last_open_file';
 const openTabsStorageKey = 'latex_open_tabs';
@@ -42,8 +45,18 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('click', hideFileContextMenu);
     document.addEventListener('scroll', hideFileContextMenu, true);
     initFileContextMenu();
+    const codexInput = document.getElementById('codex-input');
+    if (codexInput) {
+        codexInput.addEventListener('keydown', (event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                event.preventDefault();
+                sendCodexMessage();
+            }
+        });
+    }
 
     loadFiles();
+    refreshCodexLoginStatus();
     checkToolUpdateOnStartup();
 });
 
@@ -556,6 +569,258 @@ function setPreviewMode(mode) {
     markdownPreview.style.display = mode === 'markdown' ? 'block' : 'none';
 }
 
+function showPreviewPanel() {
+    document.getElementById('preview-panel')?.classList.add('active');
+    document.getElementById('codex-panel')?.classList.remove('active');
+    document.getElementById('preview-mode-pdf-btn')?.classList.add('active');
+    document.getElementById('preview-mode-codex-btn')?.classList.remove('active');
+}
+
+function showCodexPanel() {
+    document.getElementById('preview-panel')?.classList.remove('active');
+    document.getElementById('codex-panel')?.classList.add('active');
+    document.getElementById('preview-mode-pdf-btn')?.classList.remove('active');
+    document.getElementById('preview-mode-codex-btn')?.classList.add('active');
+    refreshCodexLoginStatus();
+    document.getElementById('codex-input')?.focus();
+}
+
+function appendCodexMessage(role, text) {
+    const messages = document.getElementById('codex-messages');
+    if (!messages) return;
+    const item = document.createElement('div');
+    item.className = `codex-message ${role}`;
+    item.textContent = text;
+    messages.appendChild(item);
+    messages.scrollTop = messages.scrollHeight;
+}
+
+function setCodexRunning(running) {
+    isCodexRunning = running;
+    const sendBtn = document.getElementById('codex-send-btn');
+    const input = document.getElementById('codex-input');
+    if (sendBtn) {
+        sendBtn.disabled = running;
+        sendBtn.innerHTML = running
+            ? '<i class="fas fa-spinner"></i>'
+            : '<i class="fas fa-paper-plane"></i>';
+    }
+    if (input) input.disabled = running;
+}
+
+function setCodexLoginUi(data) {
+    const status = document.getElementById('codex-login-status');
+    const loginPanel = document.getElementById('codex-login-panel');
+    const loginBtn = document.getElementById('codex-login-btn');
+    codexLoginUrl = data.login_url || codexLoginUrl || "";
+
+    if (status) {
+        if (data.logged_in) {
+            status.textContent = 'Codex: logged in';
+            status.className = 'codex-login-ok';
+        } else if (data.login_status === 'pending') {
+            status.textContent = 'Codex: login pending';
+            status.className = 'codex-login-pending';
+        } else {
+            status.textContent = 'Codex: login required';
+            status.className = 'codex-login-required';
+        }
+    }
+    if (loginBtn) {
+        loginBtn.style.display = data.logged_in ? 'none' : 'inline-flex';
+    }
+    if (loginPanel) {
+        loginPanel.style.display = (!data.logged_in && codexLoginUrl) ? 'flex' : 'none';
+    }
+    if (data.login_status === 'pending' && !data.logged_in) {
+        startCodexLoginPolling();
+    } else {
+        stopCodexLoginPolling();
+    }
+}
+
+async function refreshCodexLoginStatus() {
+    try {
+        const res = await fetch('/api/codex/login/status');
+        if (!res.ok) return;
+        setCodexLoginUi(await res.json());
+    } catch (error) {
+        console.warn('Failed to refresh Codex login status:', error);
+    }
+}
+
+function startCodexLoginPolling() {
+    if (codexLoginPollTimer) return;
+    codexLoginPollTimer = setInterval(refreshCodexLoginStatus, 3000);
+}
+
+function stopCodexLoginPolling() {
+    if (!codexLoginPollTimer) return;
+    clearInterval(codexLoginPollTimer);
+    codexLoginPollTimer = null;
+}
+
+async function startCodexLogin() {
+    showCodexPanel();
+    appendCodexMessage('assistant', 'Codexログインを開始します。開いたタブでChatGPTにログインしてください。');
+    const loginWindow = window.open('', '_blank');
+    try {
+        const res = await fetch('/api/codex/login/start', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Codex login failed');
+        setCodexLoginUi(data);
+        if (data.login_url) {
+            if (loginWindow) {
+                loginWindow.opener = null;
+                loginWindow.location.replace(data.login_url);
+            } else {
+                window.open(data.login_url, '_blank', 'noopener,noreferrer');
+            }
+        } else if (loginWindow) {
+            loginWindow.close();
+        }
+        if (data.login_url) {
+            appendCodexMessage('assistant', 'ログインページを開きました。認証後、Codex: logged in になるまで待ってください。');
+        } else {
+            appendCodexMessage('assistant', data.login_output || 'ログイン情報の取得を待っています。');
+        }
+    } catch (error) {
+        if (loginWindow) loginWindow.close();
+        appendCodexMessage('error', String(error.message || error));
+    }
+}
+
+function openCodexLoginUrl() {
+    if (!codexLoginUrl) {
+        startCodexLogin();
+        return;
+    }
+    window.open(codexLoginUrl, '_blank', 'noopener,noreferrer');
+}
+
+async function reloadCurrentFileFromDisk(pathToReload) {
+    if (!pathToReload || !isEditableFile(pathToReload)) return;
+    const res = await fetch(`/api/files/${encodeFilePath(pathToReload)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (currentFilePath !== pathToReload) return;
+    setEditorContent(data.content);
+    if (isMarkdownFile(pathToReload)) {
+        renderMarkdownPreview(data.content);
+    } else {
+        updateOutline();
+        markCompileStale();
+    }
+    resetSaveButton();
+}
+
+function parseSseChunk(buffer, onEvent) {
+    const parts = buffer.split('\n\n');
+    const rest = parts.pop();
+    parts.forEach(part => {
+        let eventName = 'message';
+        const dataLines = [];
+        part.split('\n').forEach(line => {
+            if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart());
+            }
+        });
+        if (!dataLines.length) return;
+        try {
+            onEvent(eventName, JSON.parse(dataLines.join('\n')));
+        } catch (error) {
+            onEvent('log', { message: dataLines.join('\n') });
+        }
+    });
+    return rest;
+}
+
+async function sendCodexMessage() {
+    if (isCodexRunning) return;
+    const input = document.getElementById('codex-input');
+    const message = input?.value.trim();
+    if (!message) return;
+
+    showCodexPanel();
+    appendCodexMessage('user', message);
+    input.value = '';
+    if (currentFilePath && isEditableFile(currentFilePath) && !editor.isClean()) {
+        await saveFile(true);
+    }
+
+    setCodexRunning(true);
+    const fileBeforeCodex = currentFilePath;
+    const responseMessage = appendCodexStreamingMessage();
+    try {
+        const cursorLine = editor ? editor.getCursor().line + 1 : 1;
+        const res = await fetch('/api/codex/chat-stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                message,
+                current_file: currentFilePath,
+                cursor_line: cursorLine
+            })
+        });
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.detail || 'Codex request failed');
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let shouldReload = false;
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            buffer = parseSseChunk(buffer, (eventName, data) => {
+                if (eventName === 'log' || eventName === 'status') {
+                    appendCodexStreamingText(responseMessage, data.message);
+                } else if (eventName === 'done') {
+                    shouldReload = true;
+                    appendCodexStreamingText(responseMessage, data.message || 'Codexの処理が完了しました。');
+                } else if (eventName === 'auth_required') {
+                    appendCodexStreamingText(responseMessage, data.message);
+                    refreshCodexLoginStatus();
+                } else if (eventName === 'error') {
+                    appendCodexStreamingText(responseMessage, data.message);
+                }
+            });
+        }
+        if (shouldReload) {
+            await loadFiles();
+            await reloadCurrentFileFromDisk(fileBeforeCodex);
+            await refreshCodexLoginStatus();
+        }
+    } catch (error) {
+        appendCodexMessage('error', String(error.message || error));
+    } finally {
+        setCodexRunning(false);
+        input?.focus();
+    }
+}
+
+function appendCodexStreamingMessage() {
+    const messages = document.getElementById('codex-messages');
+    if (!messages) return null;
+    const item = document.createElement('div');
+    item.className = 'codex-message assistant codex-streaming';
+    item.textContent = '';
+    messages.appendChild(item);
+    messages.scrollTop = messages.scrollHeight;
+    return item;
+}
+
+function appendCodexStreamingText(item, text) {
+    if (!item || !text) return;
+    item.textContent += item.textContent ? `\n${text}` : text;
+    const messages = document.getElementById('codex-messages');
+    if (messages) messages.scrollTop = messages.scrollHeight;
+}
+
 function renderMarkdownPreview(markdown) {
     const preview = document.getElementById('markdown-preview');
     if (!preview) return;
@@ -799,8 +1064,16 @@ function updateButtonStates(path) {
     const actionButtons = Array.from(document.querySelectorAll('.toolbar-group button'));
     const refBtn = actionButtons.find(btn => btn.innerText.includes('+Ref'));
     const setMainBtn = document.getElementById('set-main-btn');
+    const isAlwaysEnabled = (btn) => btn.id === 'codex-toggle-btn';
     if (path.endsWith('.bib')) {
         actionButtons.forEach(btn => {
+            if (isAlwaysEnabled(btn)) {
+                btn.disabled = false;
+                btn.style.opacity = '1';
+                btn.style.cursor = 'pointer';
+                btn.title = btn.getAttribute('data-original-title') || btn.title;
+                return;
+            }
             if (btn === refBtn) {
                 btn.disabled = false;
                 btn.style.opacity = '1';
@@ -824,6 +1097,13 @@ function updateButtonStates(path) {
         }
     } else if (path.endsWith('.pdf') || isImageFile(path)) {
         actionButtons.forEach(btn => {
+            if (isAlwaysEnabled(btn)) {
+                btn.disabled = false;
+                btn.style.opacity = '1';
+                btn.style.cursor = 'pointer';
+                btn.title = btn.getAttribute('data-original-title') || btn.title;
+                return;
+            }
             if (!btn.getAttribute('data-original-title')) {
                 btn.setAttribute('data-original-title', btn.title);
             }
@@ -840,7 +1120,7 @@ function updateButtonStates(path) {
         }
     } else if (isMarkdownFile(path)) {
         actionButtons.forEach(btn => {
-            const isAllowed = btn.id === 'save-btn' || btn.innerText.includes('Search');
+            const isAllowed = btn.id === 'save-btn' || btn.innerText.includes('Search') || isAlwaysEnabled(btn);
             if (!btn.getAttribute('data-original-title')) {
                 btn.setAttribute('data-original-title', btn.title);
             }

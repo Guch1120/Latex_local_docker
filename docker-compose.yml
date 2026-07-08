@@ -6,11 +6,14 @@ services:
     volumes:
       - .:/workdir
       - latex_git_ssh:/root/.ssh
+      - latex_codex_home:/root/.codex
       - latex_tool_update:/var/lib/latex-editor
     ports:
       - "8001:8000"
+      - "1455:1456"
     tty: true
 
 volumes:
   latex_git_ssh:
+  latex_codex_home:
   latex_tool_update:

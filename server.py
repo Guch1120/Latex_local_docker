@@ -3,10 +3,15 @@ import subprocess
 import tempfile
 import io
 import tarfile
+import threading
+import json
+import time
+import socket
+import select
 from fastapi import FastAPI, HTTPException, Body, UploadFile, File, Form
 import re
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 import shutil
 
@@ -18,6 +23,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 ROOT_DIR = os.path.abspath(".")
 EXCLUDED_DIRS = {"static", "__pycache__", ".git"}
 EXCLUDED_FILES = {"server.py", "Dockerfile", "docker-compose.yml"}
+STATIC_CACHE_BUSTER = str(int(time.time()))
 
 
 def resolve_project_path(path: str) -> str:
@@ -57,7 +63,9 @@ class RenameFileRequest(BaseModel):
 
 @app.get("/")
 def read_root():
-    return FileResponse('static/index.html')
+    with open("static/index.html", "r", encoding="utf-8") as f:
+        html = f.read().replace("__STATIC_CACHE_BUSTER__", STATIC_CACHE_BUSTER)
+    return HTMLResponse(html)
 
 @app.get("/api/files")
 def list_files():
@@ -254,6 +262,12 @@ class GitCommitRequest(BaseModel):
     message: str = ""
 
 
+class CodexChatRequest(BaseModel):
+    message: str
+    current_file: str | None = None
+    cursor_line: int | None = None
+
+
 def read_text_file(path: str) -> str:
     """LaTeX の出力ファイルを文字化けで失敗せずに読み込む。"""
     with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -279,6 +293,16 @@ TOOL_UPDATE_FILES = {
     "stop.bat"
 }
 TOOL_UPDATE_DIRECTORIES = ("readme_images/", "static/", "templates/")
+CODEX_TIMEOUT_SECONDS = 240
+codex_lock = threading.Lock()
+codex_login_lock = threading.Lock()
+codex_login_state = {
+    "process": None,
+    "lines": [],
+    "url": "",
+    "status": "idle"
+}
+codex_login_relay_started = False
 
 
 def git_command(*args: str) -> list[str]:
@@ -496,6 +520,320 @@ def get_ssh_status_payload() -> dict:
             "cat ~/.ssh/id_ed25519.pub\n"
             "ssh -T git@github.com"
         )
+    }
+
+
+def get_visible_project_files() -> list[str]:
+    """Codexへ渡すため、GUIで扱う表示可能なファイル一覧を返す。"""
+    files = []
+    for root, dirs, filenames in os.walk(ROOT_DIR):
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and not d.startswith(".")]
+        for filename in filenames:
+            rel_path = os.path.relpath(os.path.join(root, filename), ROOT_DIR)
+            if filename in EXCLUDED_FILES or is_hidden_or_excluded(rel_path):
+                continue
+            files.append(rel_path.replace(os.sep, "/"))
+    return sorted(files)
+
+
+def build_codex_prompt(request: CodexChatRequest) -> str:
+    """GUIからの短い指示に、現在位置と編集方針を補ってCodexへ渡す。"""
+    visible_files = get_visible_project_files()
+    file_list = "\n".join(f"- {path}" for path in visible_files[:250])
+    if len(visible_files) > 250:
+        file_list += f"\n- ... and {len(visible_files) - 250} more files"
+
+    current_file = request.current_file or "(none)"
+    cursor_line = request.cursor_line or 1
+    return f"""You are editing a local Web LaTeX Editor project for the user.
+
+User instruction:
+{request.message.strip()}
+
+Context:
+- Project root: {ROOT_DIR}
+- Current file in the GUI: {current_file}
+- Cursor line in the GUI: {cursor_line}
+- Visible project files:
+{file_list or "- (no visible files)"}
+
+Behavior:
+- Make the requested file edits directly when the request is clear.
+- Prefer editing the user's LaTeX, BibTeX, Markdown, image references, or document files.
+- Do not edit tool implementation files such as server.py, static/, Dockerfile, or README.md unless the user explicitly asks to change the editor itself.
+- Keep changes focused and avoid unrelated formatting churn.
+- If the request is ambiguous or cannot be completed, explain the blocker instead of guessing dangerously.
+- Reply in Japanese unless the user asks for another language.
+"""
+
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+CODEX_LOGIN_URL_RE = re.compile(r"https://auth\.openai\.com/oauth/authorize\?\S+")
+
+
+def strip_ansi(text: str) -> str:
+    """Codex CLIの色付き出力をGUI表示しやすい文字列へ戻す。"""
+    return ANSI_ESCAPE_RE.sub("", text)
+
+
+def require_codex_available() -> str:
+    codex_path = shutil.which("codex")
+    if codex_path is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "コンテナ内でcodexコマンドが見つかりません。"
+                "Dockerイメージを再ビルドしてください。"
+            )
+        )
+    return codex_path
+
+
+def get_codex_login_status() -> dict:
+    """Codex CLIのログイン状態と、進行中の通常ログイン情報を返す。"""
+    codex_path = require_codex_available()
+    result = subprocess.run(
+        [codex_path, "login", "status"],
+        cwd=ROOT_DIR,
+        capture_output=True,
+        text=True,
+        timeout=15
+    )
+    output = strip_ansi("\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip()))
+    with codex_login_lock:
+        process = codex_login_state.get("process")
+        if process is not None and process.poll() is None:
+            login_status = "pending"
+        elif codex_login_state.get("status") == "pending":
+            login_status = "finished"
+        else:
+            login_status = codex_login_state.get("status", "idle")
+        return {
+            "logged_in": result.returncode == 0,
+            "status_text": output or ("Logged in" if result.returncode == 0 else "Not logged in"),
+            "login_status": login_status,
+            "login_url": codex_login_state.get("url", ""),
+            "login_output": "\n".join(codex_login_state.get("lines", [])[-20:])
+        }
+
+
+def read_codex_login_output(process: subprocess.Popen) -> None:
+    """codex login の出力を保存し、ブラウザログインURLを抽出する。"""
+    assert process.stdout is not None
+    for raw_line in process.stdout:
+        line = strip_ansi(raw_line.rstrip())
+        with codex_login_lock:
+            codex_login_state["lines"].append(line)
+            url_match = CODEX_LOGIN_URL_RE.search(line)
+            if url_match:
+                codex_login_state["url"] = url_match.group(0)
+    process.wait()
+    with codex_login_lock:
+        if codex_login_state.get("process") is process:
+            codex_login_state["status"] = "complete" if process.returncode == 0 else "ended"
+
+
+def proxy_socket(client: socket.socket) -> None:
+    """ホストlocalhost:1455から来たOAuth callbackをCodex CLIのローカルサーバーへ中継する。"""
+    upstream = None
+    try:
+        upstream = socket.create_connection(("127.0.0.1", 1455), timeout=10)
+        sockets = [client, upstream]
+        while True:
+            readable, _, _ = select.select(sockets, [], [], 30)
+            if not readable:
+                break
+            for sock in readable:
+                data = sock.recv(65536)
+                if not data:
+                    return
+                target = upstream if sock is client else client
+                target.sendall(data)
+    except OSError:
+        try:
+            client.sendall(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+                b"Codex login server is not ready. Please retry Login from the editor."
+            )
+        except OSError:
+            pass
+    finally:
+        client.close()
+        if upstream is not None:
+            upstream.close()
+
+
+def run_codex_login_relay() -> None:
+    """Docker公開用の0.0.0.0:1456で待ち受け、Codex CLIの127.0.0.1:1455へ転送する。"""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("0.0.0.0", 1456))
+    server.listen(20)
+    while True:
+        client, _ = server.accept()
+        threading.Thread(target=proxy_socket, args=(client,), daemon=True).start()
+
+
+def ensure_codex_login_relay() -> None:
+    """通常ログインのlocalhost callbackをDocker越しに通すリレーを一度だけ起動する。"""
+    global codex_login_relay_started
+    if codex_login_relay_started:
+        return
+    codex_login_relay_started = True
+    threading.Thread(target=run_codex_login_relay, daemon=True).start()
+
+
+def start_codex_browser_login() -> dict:
+    """GUIから使える通常ブラウザログインを開始する。"""
+    codex_path = require_codex_available()
+    ensure_codex_login_relay()
+    with codex_login_lock:
+        process = codex_login_state.get("process")
+        if process is not None and process.poll() is None:
+            already_running = True
+        else:
+            already_running = False
+    if already_running:
+        return get_codex_login_status()
+
+    with codex_login_lock:
+        codex_login_state.update({
+            "process": None,
+            "lines": [],
+            "url": "",
+            "status": "pending"
+        })
+        process = subprocess.Popen(
+            [codex_path, "--sandbox", "danger-full-access", "login"],
+            cwd=ROOT_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1
+        )
+        codex_login_state["process"] = process
+        threading.Thread(target=read_codex_login_output, args=(process,), daemon=True).start()
+
+    for _ in range(40):
+        with codex_login_lock:
+            if codex_login_state.get("url"):
+                break
+            if process.poll() is not None:
+                break
+        threading.Event().wait(0.1)
+    return get_codex_login_status()
+
+
+def sse_payload(event: str, data: dict) -> str:
+    """Server-Sent Events形式でJSONを1件返す。"""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def stream_codex_chat(request: CodexChatRequest):
+    """Codex CLIの出力をGUIへ逐次流し、完了時にファイル再読込を促す。"""
+    if not request.message.strip():
+        yield sse_payload("error", {"message": "指示を入力してください。"})
+        return
+    codex_path = require_codex_available()
+    if not codex_lock.acquire(blocking=False):
+        yield sse_payload("error", {"message": "Codexが別の指示を処理中です。完了してから再実行してください。"})
+        return
+    process = None
+    try:
+        yield sse_payload("status", {"message": "Codexを起動しています..."})
+        process = subprocess.Popen(
+            [
+                codex_path,
+                "exec",
+                "--cd", ROOT_DIR,
+                "--sandbox", "danger-full-access",
+                "--skip-git-repo-check",
+                "--color", "never",
+                "-"
+            ],
+            cwd=ROOT_DIR,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1
+        )
+        assert process.stdin is not None
+        assert process.stdout is not None
+        process.stdin.write(build_codex_prompt(request))
+        process.stdin.close()
+
+        output_lines = []
+        for raw_line in process.stdout:
+            line = strip_ansi(raw_line.rstrip())
+            output_lines.append(line)
+            if line:
+                yield sse_payload("log", {"message": line})
+        return_code = process.wait(timeout=10)
+        output = "\n".join(output_lines)
+        if return_code != 0:
+            if "401 Unauthorized" in output or "Missing bearer or basic authentication" in output:
+                yield sse_payload("auth_required", {
+                    "message": "Codex CLIが未ログインです。Loginボタンから認証してください。"
+                })
+            else:
+                yield sse_payload("error", {"message": output or "Codexの実行に失敗しました。"})
+            return
+        yield sse_payload("done", {
+            "message": "Codexの処理が完了しました。",
+            "files": get_visible_project_files()
+        })
+    except Exception as exc:
+        yield sse_payload("error", {"message": str(exc)})
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+        codex_lock.release()
+
+
+def run_codex_chat(request: CodexChatRequest) -> dict:
+    """Codex CLIを単発実行し、編集結果の最終メッセージを返す。"""
+    if not request.message.strip():
+        raise HTTPException(status_code=400, detail="指示を入力してください。")
+    codex_path = require_codex_available()
+    if not codex_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Codexが別の指示を処理中です。完了してから再実行してください。")
+    try:
+        result = subprocess.run(
+            [
+                codex_path,
+                "exec",
+                "--cd", ROOT_DIR,
+                "--sandbox", "danger-full-access",
+                "--skip-git-repo-check",
+                "--color", "never",
+                "-"
+            ],
+            input=build_codex_prompt(request),
+            cwd=ROOT_DIR,
+            capture_output=True,
+            text=True,
+            timeout=CODEX_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Codexの処理がタイムアウトしました。指示を小さく分けてください。")
+    finally:
+        codex_lock.release()
+
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    if result.returncode != 0:
+        if "401 Unauthorized" in output or "Missing bearer or basic authentication" in output:
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    "Codex CLIが未ログインです。GUIのLoginボタンから認証してから再度送信してください。"
+                )
+            )
+        raise HTTPException(status_code=500, detail=output or "Codexの実行に失敗しました。")
+    return {
+        "status": "success",
+        "message": output or "Codexの処理が完了しました。",
+        "files": get_visible_project_files()
     }
 
 
@@ -1168,6 +1506,30 @@ def apply_tool_update():
         "changes": update_paths,
         "restart_required": True
     }
+
+
+@app.post("/api/codex/chat")
+def codex_chat(request: CodexChatRequest = Body(...)):
+    """GUIのチャット指示をCodex CLIへ渡し、必要なファイル編集を実行する。"""
+    return run_codex_chat(request)
+
+
+@app.post("/api/codex/chat-stream")
+def codex_chat_stream(request: CodexChatRequest = Body(...)):
+    """Codex CLIの実行ログを逐次GUIへ返す。"""
+    return StreamingResponse(stream_codex_chat(request), media_type="text/event-stream")
+
+
+@app.get("/api/codex/login/status")
+def codex_login_status():
+    """Codex CLIのログイン状態を返す。"""
+    return get_codex_login_status()
+
+
+@app.post("/api/codex/login/start")
+def codex_login_start():
+    """GUIから使えるCodex通常ブラウザログインを開始する。"""
+    return start_codex_browser_login()
 
 
 @app.post("/api/git/undo-commit")
