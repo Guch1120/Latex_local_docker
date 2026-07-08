@@ -484,6 +484,16 @@ function renderOpenTabs() {
     });
 }
 
+function setEditorContent(content, { clean = true, clearHistory = true } = {}) {
+    editor.setValue(content);
+    if (clearHistory) {
+        editor.clearHistory();
+    }
+    if (clean) {
+        editor.markClean();
+    }
+}
+
 function closeTab(path) {
     openTabs = openTabs.filter(tabPath => tabPath !== path);
     saveOpenTabs();
@@ -495,8 +505,7 @@ function closeTab(path) {
             return;
         }
         localStorage.removeItem(lastFileStorageKey);
-        editor.setValue('');
-        editor.markClean();
+        setEditorContent('');
         document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
         document.getElementById('current-file').title = 'No file selected';
         setPreviewMode('pdf');
@@ -654,8 +663,7 @@ async function openFile(path) {
     if (isImageFile(path)) {
         editor.setOption('readOnly', true);
         editor.setOption('mode', 'text/plain');
-        editor.setValue("--- Image Preview ---");
-        editor.markClean();
+        setEditorContent("--- Image Preview ---");
         currentFilePath = path;
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="far fa-file-image"></i> <span>${path}</span>`;
@@ -674,8 +682,7 @@ async function openFile(path) {
     if (path.endsWith('.pdf')) {
         editor.setOption('readOnly', true);
         editor.setOption('mode', 'text/plain');
-        editor.setValue("--- PDF Preview ---");
-        editor.markClean();
+        setEditorContent("--- PDF Preview ---");
         currentFilePath = path;
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="far fa-file-pdf"></i> <span>${path}</span>`;
@@ -697,8 +704,7 @@ async function openFile(path) {
         const data = await res.json();
         editor.setOption('readOnly', false);
         editor.setOption('mode', path.endsWith('.bib') ? 'text/plain' : (isMarkdownFile(path) ? 'markdown' : 'stex'));
-        editor.setValue(data.content);
-        editor.markClean();
+        setEditorContent(data.content);
         currentFilePath = path;
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
@@ -1296,8 +1302,7 @@ async function deleteCurrentFile(path = currentFilePath) {
         }
         if (currentFilePath === path) {
             currentFilePath = null;
-            editor.setValue('');
-            editor.markClean();
+            setEditorContent('');
             document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
             document.getElementById('current-file').title = 'No file selected';
             setPreviewMode('pdf');
@@ -1350,8 +1355,7 @@ async function deleteContextTarget() {
     saveExpandedFolders();
     if (currentFilePath && currentFilePath.startsWith(`${path}/`)) {
         currentFilePath = null;
-        editor.setValue('');
-        editor.markClean();
+        setEditorContent('');
         document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
         document.getElementById('current-file').title = 'No file selected';
         document.getElementById('pdf-preview').src = '';
@@ -1894,8 +1898,7 @@ async function insertRef() {
             return;
         }
         if (currentFilePath === bibPath) {
-            editor.setValue(nextContent);
-            editor.markClean();
+            setEditorContent(nextContent);
         }
     } else {
         if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
@@ -2192,8 +2195,7 @@ async function previewGitDiff(path) {
         currentFilePath = null;
         editor.setOption('readOnly', true);
         editor.setOption('mode', 'text/x-diff');
-        editor.setValue(data.diff);
-        editor.markClean();
+        setEditorContent(data.diff);
         applyGitDiffHighlighting(data.diff);
         const currentFile = document.getElementById('current-file');
         currentFile.innerHTML = `
