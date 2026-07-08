@@ -1009,11 +1009,17 @@ async function compileLatex() {
         
         if (data.status === 'success') {
             setCompileButtonState('compiled');
-            logContent.textContent = '';
-            logContent.className = '';
-            if (tsGuide) tsGuide.style.display = 'none';
             const logContainer = document.getElementById('log-container');
-            if (logContainer) logContainer.style.display = 'none';
+            if (data.warnings && data.warnings.length) {
+                logContent.textContent = data.warnings.join('\n\n');
+                logContent.className = '';
+                if (logContainer) logContainer.style.display = 'block';
+            } else {
+                logContent.textContent = '';
+                logContent.className = '';
+                if (logContainer) logContainer.style.display = 'none';
+            }
+            if (tsGuide) tsGuide.style.display = 'none';
             if (data.pdf_path) {
                 const preview = document.getElementById('pdf-preview');
                 const pageHash = data.page ? `#page=${data.page}` : '';
@@ -1464,7 +1470,7 @@ function insertImageCode(imagePath) {
     const texPath = relativePath(getCurrentFileDirectory(), imagePath);
     const filename = imagePath.split('/').pop();
     const label = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
-    const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth]{${texPath}}\n    \\caption{${filename}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
+    const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth,height=0.75\\textheight,keepaspectratio]{${texPath}}\n    \\caption{${filename}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
     editor.getDoc().replaceRange(texCode, editor.getDoc().getCursor());
     editor.focus();
 }
@@ -1597,14 +1603,14 @@ async function insertSideBySide(input) {
 \\begin{figure}[htbp]
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
-    \\includegraphics[width=\\linewidth]{${file1Path}}
+    \\includegraphics[width=\\linewidth,height=0.45\\textheight,keepaspectratio]{${file1Path}}
     \\caption{${file1Name}}
     \\label{fig:${file1Name}}
   \\end{minipage}
   \\hfill
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
-    \\includegraphics[width=\\linewidth]{${file2Path}}
+    \\includegraphics[width=\\linewidth,height=0.45\\textheight,keepaspectratio]{${file2Path}}
     \\caption{${file2Name}}
     \\label{fig:${file2Name}}
   \\end{minipage}

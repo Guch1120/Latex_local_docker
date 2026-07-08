@@ -700,6 +700,52 @@ def select_latexmkrc(tex_full_path: str) -> str:
     return default_rc
 
 
+INCLUDEGRAPHICS_RE = re.compile(
+    r"\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}",
+    re.IGNORECASE
+)
+TEX_INPUT_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}", re.IGNORECASE)
+
+
+def find_unsized_jpeg_includes(tex_full_path: str, visited: set[str] | None = None) -> list[str]:
+    """JPEGをサイズ指定なしで挿入している箇所を警告する。"""
+    visited = visited or set()
+    tex_full_path = os.path.abspath(tex_full_path)
+    if tex_full_path in visited:
+        return []
+    visited.add(tex_full_path)
+    try:
+        content = read_text_file(tex_full_path)
+    except Exception:
+        return []
+    warnings = []
+    tex_dir = os.path.dirname(tex_full_path)
+    for line_number, line in enumerate(content.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("%"):
+            continue
+        for input_match in TEX_INPUT_RE.finditer(line):
+            input_path = input_match.group(1).strip()
+            if not input_path.endswith(".tex"):
+                input_path += ".tex"
+            input_full_path = os.path.abspath(os.path.join(tex_dir, input_path))
+            if os.path.commonpath([ROOT_DIR, input_full_path]) == ROOT_DIR:
+                warnings.extend(find_unsized_jpeg_includes(input_full_path, visited))
+        for match in INCLUDEGRAPHICS_RE.finditer(line):
+            image_path = match.group(1).strip()
+            if not re.search(r"\.jpe?g$", image_path, re.IGNORECASE):
+                continue
+            command = match.group(0)
+            has_options = "[" in command.split("{", 1)[0]
+            if not has_options:
+                warnings.append(
+                    f"{os.path.basename(tex_full_path)}:{line_number}: JPEG画像がサイズ指定なしで挿入されています。\n"
+                    "JPEGはテンプレートやLaTeXエンジンによって大きく表示される場合があります。\n"
+                    f"例: \\includegraphics[width=\\linewidth,height=0.75\\textheight,keepaspectratio]{{{image_path}}}"
+                )
+    return warnings
+
+
 @app.post("/api/compile")
 def compile_latex(request: CompileRequest = Body(...)):
     """Compile specific tex file using latexmk."""
@@ -748,7 +794,8 @@ def compile_latex(request: CompileRequest = Body(...)):
         return {
             "status": "success", 
             "pdf_path": pdf_path,
-            "page": page
+            "page": page,
+            "warnings": find_unsized_jpeg_includes(target_full_path)
         }
     except subprocess.CalledProcessError as e:
         logs = (e.stdout + b"\n" + e.stderr).decode('utf-8', errors='replace')
