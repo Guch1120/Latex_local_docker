@@ -41,8 +41,9 @@
                 <h3>Files
                     <span class="file-actions">
                         <i class="fas fa-file-circle-plus" onclick="createFilePrompt()" title="New File"></i>
+                        <i class="fas fa-folder-plus" onclick="createDirectoryPrompt()" title="New Folder"></i>
                         <i class="fas fa-upload" onclick="triggerUpload()" title="Upload File"></i>
-                        <i class="fas fa-trash" onclick="deleteCurrentFile()" title="Delete Selected File"></i>
+                        <i class="fas fa-trash" onclick="deleteSelectedFileSystemItem()" title="Delete Selected File or Folder"></i>
                     </span>
                 </h3>
                 <div style="margin-bottom: 5px; font-size: 11px; color: var(--text-muted); padding: 0 8px;">
@@ -406,6 +407,7 @@
             <div class="modal-body">
                 <p class="modal-tip">公開配布元を読み取り専用upstreamとして確認します。GitHubの書き込み権限は不要で、documents/と論文ファイルは更新対象外です。</p>
                 <p id="tool-update-status" class="modal-status"></p>
+                <div id="tool-update-commits" class="tool-update-commits"></div>
                 <div id="tool-update-changes" class="tool-update-changes"></div>
                 <div class="git-action-row">
                     <button class="secondary-btn" onclick="checkToolUpdate()">アップデートチェック</button>
@@ -512,7 +514,7 @@
     <div id="file-context-menu" class="context-menu">
         <button onclick="createFileInContext()"><i class="fas fa-file-circle-plus"></i> New File</button>
         <button onclick="createDirectoryInContext()"><i class="fas fa-folder-plus"></i> New Folder</button>
-        <button onclick="triggerUpload()"><i class="fas fa-upload"></i> Upload</button>
+        <button onclick="triggerUpload(contextDirectory)"><i class="fas fa-upload"></i> Upload</button>
         <button onclick="renameCurrentFile()" data-needs-file><i class="fas fa-pen"></i> Rename</button>
         <button onclick="deleteContextTarget()" data-needs-target><i class="fas fa-trash"></i> Delete</button>
     </div>

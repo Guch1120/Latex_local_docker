@@ -267,6 +267,7 @@ SSH_PUBLIC_KEY = f"{SSH_PRIVATE_KEY}.pub"
 TOOL_UPSTREAM_URL = "https://github.com/Guch1120/Latex_local_docker.git"
 TOOL_UPDATE_DATA_DIR = "/var/lib/latex-editor"
 TOOL_UPDATE_GIT_DIR = os.path.join(TOOL_UPDATE_DATA_DIR, "upstream.git")
+TOOL_UPDATE_APPLIED_COMMIT_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "applied_commit")
 TOOL_UPDATE_FILES = {
     ".dockerignore",
     "Dockerfile",
@@ -508,6 +509,22 @@ def run_tool_updater(*args: str, timeout: int = 90) -> subprocess.CompletedProce
     )
 
 
+def read_applied_tool_commit() -> str:
+    """前回GUIアップデートで適用したupstreamコミットを読む。"""
+    try:
+        with open(TOOL_UPDATE_APPLIED_COMMIT_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def write_applied_tool_commit(commit: str) -> None:
+    """次回の後退チェック用に適用済みupstreamコミットを保存する。"""
+    os.makedirs(TOOL_UPDATE_DATA_DIR, exist_ok=True)
+    with open(TOOL_UPDATE_APPLIED_COMMIT_FILE, "w", encoding="utf-8") as f:
+        f.write(commit.strip() + "\n")
+
+
 def fetch_tool_upstream() -> str:
     """認証不要の公開upstreamから既定ブランチの最新状態を取得する。"""
     ensure_git_available()
@@ -534,7 +551,7 @@ def fetch_tool_upstream() -> str:
             detail=git_log_text(set_remote_result, "upstreamを設定できませんでした。")
         )
     try:
-        fetch_result = run_tool_updater("fetch", "--depth=1", "upstream", "HEAD")
+        fetch_result = run_tool_updater("fetch", "--depth=100", "upstream", "HEAD")
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="アップデート確認が90秒以内に完了しませんでした。")
     if fetch_result.returncode != 0:
@@ -546,6 +563,58 @@ def fetch_tool_upstream() -> str:
     if commit_result.returncode != 0:
         raise HTTPException(status_code=500, detail="取得したバージョンを確認できませんでした。")
     return commit_result.stdout.strip()
+
+
+def get_tool_commit_subject(commit: str = "FETCH_HEAD") -> str:
+    """アップデート内容として表示するコミット件名を返す。"""
+    result = run_tool_updater("log", "-1", "--pretty=format:%h %s", commit)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def get_tool_commit_messages(applied_commit: str, target_commit: str) -> list[str]:
+    """前回適用済みから今回取得した版までのコミット文を返す。"""
+    if applied_commit:
+        range_spec = f"{applied_commit}..{target_commit}"
+        result = run_tool_updater("log", "--pretty=format:%h %s", "--reverse", range_spec)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip().splitlines()
+    subject = get_tool_commit_subject(target_commit)
+    return [subject] if subject else []
+
+
+def get_tool_update_safety(applied_commit: str, target_commit: str) -> dict:
+    """保存済み適用コミットより古い版や別履歴への更新を拒否する情報を返す。"""
+    if not applied_commit:
+        return {
+            "safe_to_apply": True,
+            "is_downgrade": False,
+            "message": "適用済みコミット記録がないため、今回の適用後から後退チェックを開始します。"
+        }
+    if applied_commit == target_commit:
+        return {
+            "safe_to_apply": True,
+            "is_downgrade": False,
+            "message": "取得先は前回適用済みコミットと同じです。"
+        }
+    ancestor_result = run_tool_updater("merge-base", "--is-ancestor", applied_commit, target_commit)
+    if ancestor_result.returncode == 0:
+        return {
+            "safe_to_apply": True,
+            "is_downgrade": False,
+            "message": "取得先は前回適用済みコミットより新しい履歴です。"
+        }
+    reverse_result = run_tool_updater("merge-base", "--is-ancestor", target_commit, applied_commit)
+    if reverse_result.returncode == 0:
+        return {
+            "safe_to_apply": False,
+            "is_downgrade": True,
+            "message": "取得先が前回適用済みコミットより古いため、ダウングレード防止で停止しました。"
+        }
+    return {
+        "safe_to_apply": False,
+        "is_downgrade": False,
+        "message": "取得先と前回適用済みコミットの履歴関係を確認できないため、自動更新を停止しました。"
+    }
 
 
 def is_tool_update_path(path: str) -> bool:
@@ -581,6 +650,8 @@ def read_tool_archive() -> dict[str, tuple[bytes, int]]:
 def get_tool_update_payload() -> dict:
     """ローカルのツールファイルと公開upstreamを内容比較する。"""
     commit = fetch_tool_upstream()
+    applied_commit = read_applied_tool_commit()
+    safety = get_tool_update_safety(applied_commit, commit)
     archive_files = read_tool_archive()
     changes = []
     for path, (content, _) in archive_files.items():
@@ -594,6 +665,11 @@ def get_tool_update_payload() -> dict:
     return {
         "update_available": bool(changes),
         "commit": commit,
+        "applied_commit": applied_commit,
+        "safe_to_apply": safety["safe_to_apply"],
+        "is_downgrade": safety["is_downgrade"],
+        "safety_message": safety["message"],
+        "commit_messages": get_tool_commit_messages(applied_commit, commit),
         "changes": sorted(changes),
         "upstream": TOOL_UPSTREAM_URL,
         "preserved": ["documents/", "main.tex", "main.pdf"]
@@ -1007,7 +1083,10 @@ def check_tool_update():
 def apply_tool_update():
     """文書を除くツール本体ファイルだけを公開upstream版へ更新する。"""
     payload = get_tool_update_payload()
+    if not payload["safe_to_apply"]:
+        raise HTTPException(status_code=409, detail=payload["safety_message"])
     if not payload["update_available"]:
+        write_applied_tool_commit(payload["commit"])
         return {
             "status": "success",
             "log": "既に最新版です。",
@@ -1028,10 +1107,13 @@ def apply_tool_update():
             temporary_path = temporary.name
         os.chmod(temporary_path, mode or 0o644)
         os.replace(temporary_path, destination)
+    write_applied_tool_commit(payload["commit"])
     return {
         "status": "success",
         "log": (
             f"{len(update_paths)}件のツールファイルを更新しました。\n"
+            f"適用コミット: {payload['commit']}\n"
+            f"アップデート内容:\n" + "\n".join(payload["commit_messages"]) + "\n"
             "documents/、main.tex、main.pdfは変更していません。\n"
             "Dockerfile等の反映にはstart.batから再起動してください。"
         ),

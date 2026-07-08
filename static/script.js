@@ -9,6 +9,9 @@ let resizer, editorContainer, previewContainer;
 let contextDirectory = ".";
 let contextTargetPath = null;
 let contextTargetType = null;
+let uploadDirectory = null;
+let selectedTreePath = null;
+let selectedTreeType = null;
 let gitIsRepository = false;
 let gitDiffHighlightedLines = [];
 const expandedFolderStorageKey = 'latex_expanded_folders';
@@ -39,6 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initFileContextMenu();
 
     loadFiles();
+    checkToolUpdateOnStartup();
 });
 
 function initFileContextMenu() {
@@ -62,7 +66,7 @@ function initFileContextMenu() {
             : (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ".");
         if (type === "file") {
             currentFilePath = path;
-            updateActiveFileInTree(path);
+            selectFileTreeItem(path, "file");
         }
         showFileContextMenu(event.clientX, event.clientY, {
             directory,
@@ -303,6 +307,7 @@ function renderTree(node, container, prefix) {
             contentDiv.dataset.path = fullPath;
             contentDiv.dataset.type = "directory";
             contentDiv.onclick = function () {
+                selectFileTreeItem(fullPath, "directory");
                 const caret = this.querySelector('.caret');
                 caret.classList.toggle('caret-down');
                 const ul = this.parentElement.querySelector('ul');
@@ -377,6 +382,14 @@ function expandToPath(path) {
         expandedFolders.add(parts.slice(0, i).join('/'));
     }
     saveExpandedFolders();
+}
+
+function selectFileTreeItem(path, type) {
+    selectedTreePath = path;
+    selectedTreeType = type;
+    document.querySelectorAll('.file-item').forEach(div => {
+        div.classList.toggle('active', div.dataset.path === path);
+    });
 }
 
 function renderOpenTabs() {
@@ -648,6 +661,8 @@ async function openFile(path) {
 }
 
 function updateActiveFileInTree(path) {
+    selectedTreePath = path;
+    selectedTreeType = "file";
     document.querySelectorAll('.file-item').forEach(div => {
         div.classList.remove('active');
         if (div.dataset.path === path) {
@@ -1132,7 +1147,8 @@ function replaceAll() {
     runSearch();
 }
 
-function triggerUpload() {
+function triggerUpload(baseDir = null) {
+    uploadDirectory = baseDir;
     document.getElementById('file-upload').click();
 }
 
@@ -1208,6 +1224,10 @@ async function deleteCurrentFile(path = currentFilePath) {
     });
 
     if (res.ok) {
+        if (selectedTreePath === path) {
+            selectedTreePath = null;
+            selectedTreeType = null;
+        }
         openTabs = openTabs.filter(tabPath => tabPath !== path);
         saveOpenTabs();
         if (localStorage.getItem(lastFileStorageKey) === path) {
@@ -1233,6 +1253,16 @@ async function deleteCurrentFile(path = currentFilePath) {
     }
 }
 
+async function deleteSelectedFileSystemItem() {
+    if (selectedTreeType === "directory" && selectedTreePath) {
+        contextTargetPath = selectedTreePath;
+        contextTargetType = "directory";
+        await deleteContextTarget();
+        return;
+    }
+    await deleteCurrentFile(selectedTreePath || currentFilePath);
+}
+
 async function deleteContextTarget() {
     hideFileContextMenu();
     if (!contextTargetPath) return;
@@ -1254,6 +1284,8 @@ async function deleteContextTarget() {
     openTabs = openTabs.filter(tabPath => !tabPath.startsWith(`${path}/`));
     saveOpenTabs();
     expandedFolders.delete(path);
+    selectedTreePath = null;
+    selectedTreeType = null;
     saveExpandedFolders();
     if (currentFilePath && currentFilePath.startsWith(`${path}/`)) {
         currentFilePath = null;
@@ -1306,14 +1338,18 @@ async function renameCurrentFile() {
 
 async function uploadFile(input) {
     const file = input.files[0];
-    if (!file) return;
+    if (!file) {
+        uploadDirectory = null;
+        return;
+    }
 
     const formData = new FormData();
     formData.append('file', file);
-    let targetDir = ".";
-    if (currentFilePath && currentFilePath.includes('/')) {
+    let targetDir = uploadDirectory || ".";
+    if (!uploadDirectory && currentFilePath && currentFilePath.includes('/')) {
         targetDir = currentFilePath.substring(0, currentFilePath.lastIndexOf('/'));
     }
+    uploadDirectory = null;
     formData.append('directory', targetDir);
 
     const res = await fetch('/api/upload', {
@@ -2339,35 +2375,66 @@ function showToolUpdateModal() {
         '「アップデートチェック」を押して公開配布元を確認してください。';
     document.getElementById('tool-update-apply-btn').style.display = 'none';
     document.getElementById('tool-update-changes').innerHTML = '';
+    document.getElementById('tool-update-commits').innerHTML = '';
 }
 
 async function checkToolUpdate() {
     const status = document.getElementById('tool-update-status');
     const changes = document.getElementById('tool-update-changes');
+    const commits = document.getElementById('tool-update-commits');
     status.textContent = '公開upstreamを確認しています...';
     changes.innerHTML = '';
+    commits.innerHTML = '';
     try {
         const res = await fetch('/api/tool-update/check');
         const data = await readResponseData(res);
         if (!res.ok) throw new Error(data.detail || 'アップデートを確認できませんでした。');
+        renderToolUpdateResult(data);
+        return data;
+    } catch (e) {
+        status.textContent = 'アップデート確認に失敗しました。';
+        showToolUpdateLog(e.message, true);
+        return null;
+    }
+}
+
+function renderToolUpdateResult(data) {
+    const status = document.getElementById('tool-update-status');
+    const changes = document.getElementById('tool-update-changes');
+    const commits = document.getElementById('tool-update-commits');
+    if (!data.safe_to_apply) {
+        status.textContent = data.safety_message || '安全確認に失敗したためアップデートを停止しました。';
+    } else {
         status.textContent = data.update_available
             ? `${data.changes.length}件のアップデートがあります。`
             : '現在のツールは最新版です。';
+    }
+    if (Array.isArray(data.commit_messages) && data.commit_messages.length) {
+        const title = document.createElement('strong');
+        title.textContent = 'アップデート内容';
+        commits.appendChild(title);
+        data.commit_messages.forEach(message => {
+            const item = document.createElement('div');
+            item.textContent = message;
+            commits.appendChild(item);
+        });
+    }
+    if (Array.isArray(data.changes)) {
         data.changes.forEach(path => {
             const item = document.createElement('div');
             item.textContent = path;
             changes.appendChild(item);
         });
-        document.getElementById('tool-update-apply-btn').style.display =
-            data.update_available ? 'inline-block' : 'none';
-        showToolUpdateLog(
-            `upstream: ${data.upstream}\ncommit: ${data.commit}\n` +
-            `保持対象: ${data.preserved.join(', ')}`
-        );
-    } catch (e) {
-        status.textContent = 'アップデート確認に失敗しました。';
-        showToolUpdateLog(e.message, true);
     }
+    document.getElementById('tool-update-apply-btn').style.display =
+        data.update_available && data.safe_to_apply ? 'inline-block' : 'none';
+    showToolUpdateLog(
+        `upstream: ${data.upstream}\n` +
+        `前回適用: ${data.applied_commit || '(記録なし)'}\n` +
+        `取得先: ${data.commit}\n` +
+        `安全確認: ${data.safety_message}\n` +
+        `保持対象: ${data.preserved.join(', ')}`
+    );
 }
 
 async function applyToolUpdate() {
@@ -2386,6 +2453,18 @@ async function applyToolUpdate() {
     } catch (e) {
         document.getElementById('tool-update-status').textContent = 'アップデートに失敗しました。';
         showToolUpdateLog(e.message, true);
+    }
+}
+
+async function checkToolUpdateOnStartup() {
+    try {
+        const res = await fetch('/api/tool-update/check');
+        const data = await readResponseData(res);
+        if (!res.ok || !data.update_available) return;
+        document.getElementById('tool-update-modal').style.display = 'block';
+        renderToolUpdateResult(data);
+    } catch (e) {
+        console.warn('Startup update check failed:', e);
     }
 }
 
