@@ -14,6 +14,8 @@ let selectedTreePath = null;
 let selectedTreeType = null;
 let gitIsRepository = false;
 let gitDiffHighlightedLines = [];
+let editorAutoScrollTimer = null;
+let editorAutoScrollPointerY = 0;
 const expandedFolderStorageKey = 'latex_expanded_folders';
 const lastFileStorageKey = 'latex_last_open_file';
 const openTabsStorageKey = 'latex_open_tabs';
@@ -183,6 +185,7 @@ window.onload = () => {
 
     });
     const editorWrapper = editor.getWrapperElement();
+    initEditorSelectionAutoScroll(editorWrapper);
     editorWrapper.addEventListener('dragover', (event) => {
         if (event.dataTransfer.types.includes('application/x-latex-image-path')) {
             event.preventDefault();
@@ -203,6 +206,63 @@ window.onload = () => {
     renderOpenTabs();
     restoreLastOpenFile();
 };
+
+function initEditorSelectionAutoScroll(editorWrapper) {
+    const stopAutoScroll = () => {
+        if (editorAutoScrollTimer) {
+            clearInterval(editorAutoScrollTimer);
+            editorAutoScrollTimer = null;
+        }
+    };
+
+    editorWrapper.addEventListener('mousedown', (event) => {
+        if (event.button !== 0) return;
+        editorAutoScrollPointerY = event.clientY;
+        stopAutoScroll();
+        editorAutoScrollTimer = setInterval(() => {
+            if (!editor || !editorAutoScrollTimer) return;
+            const wrapperRect = editorWrapper.getBoundingClientRect();
+            const edgeSize = 54;
+            const maxStep = 26;
+            let delta = 0;
+            if (editorAutoScrollPointerY < wrapperRect.top + edgeSize) {
+                delta = -Math.ceil((wrapperRect.top + edgeSize - editorAutoScrollPointerY) / edgeSize * maxStep);
+            } else if (editorAutoScrollPointerY > wrapperRect.bottom - edgeSize) {
+                delta = Math.ceil((editorAutoScrollPointerY - (wrapperRect.bottom - edgeSize)) / edgeSize * maxStep);
+            }
+            if (delta) {
+                const scrollInfo = editor.getScrollInfo();
+                editor.scrollTo(scrollInfo.left, scrollInfo.top + delta);
+            }
+        }, 24);
+    });
+    document.addEventListener('mousemove', (event) => {
+        editorAutoScrollPointerY = event.clientY;
+    });
+    document.addEventListener('mouseup', stopAutoScroll);
+    window.addEventListener('blur', stopAutoScroll);
+}
+
+function getSelectedCreationDirectory(baseDir = null) {
+    if (baseDir !== null) return baseDir || ".";
+    if (selectedTreeType === "directory" && selectedTreePath) return selectedTreePath;
+    if (selectedTreeType === "file" && selectedTreePath) {
+        return selectedTreePath.includes('/')
+            ? selectedTreePath.slice(0, selectedTreePath.lastIndexOf('/'))
+            : ".";
+    }
+    if (currentFilePath && currentFilePath.includes('/')) {
+        return currentFilePath.slice(0, currentFilePath.lastIndexOf('/'));
+    }
+    return ".";
+}
+
+function pathInDirectory(directory, name) {
+    const trimmedName = (name || "").trim().replace(/^\/+/, "");
+    if (!trimmedName) return "";
+    return directory === "." ? trimmedName : `${directory}/${trimmedName}`;
+}
+
 function updateMainFileLabel() {
     const label = document.getElementById('main-file-label');
     if (label) {
@@ -1153,13 +1213,9 @@ function triggerUpload(baseDir = null) {
 }
 
 async function createFilePrompt(baseDir = null) {
-    if (baseDir === null) {
-        baseDir = currentFilePath && currentFilePath.includes('/')
-            ? currentFilePath.slice(0, currentFilePath.lastIndexOf('/'))
-            : ".";
-    }
-    const defaultPath = baseDir === "." ? "new.tex" : `${baseDir}/new.tex`;
-    const path = prompt("作成するファイル名", defaultPath);
+    const targetDir = getSelectedCreationDirectory(baseDir);
+    const filename = prompt(`作成するファイル名 (${targetDir})`, "new.tex");
+    const path = pathInDirectory(targetDir, filename);
     if (!path) return;
 
     const res = await fetch('/api/create-file', {
@@ -1183,11 +1239,10 @@ function createFileInContext() {
     createFilePrompt(contextDirectory);
 }
 
-async function createDirectoryPrompt(baseDir = ".") {
-    const defaultPath = baseDir === "."
-        ? "new-folder"
-        : `${baseDir}/new-folder`;
-    const path = prompt("作成するフォルダ名", defaultPath);
+async function createDirectoryPrompt(baseDir = null) {
+    const targetDir = getSelectedCreationDirectory(baseDir);
+    const folderName = prompt(`作成するフォルダ名 (${targetDir})`, "new-folder");
+    const path = pathInDirectory(targetDir, folderName);
     if (!path) return;
 
     const res = await fetch('/api/create-directory', {
