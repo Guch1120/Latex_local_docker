@@ -58,6 +58,10 @@ document.addEventListener('DOMContentLoaded', () => {
     loadFiles();
     refreshCodexLoginStatus();
     checkToolUpdateOnStartup();
+    initMobileSupport();
+    registerPwaServiceWorker();
+    initUiLanguage();
+    initFeatureTooltips();
 });
 
 function initFileContextMenu() {
@@ -184,9 +188,10 @@ window.onload = () => {
         markCompileStale();
         const btn = document.getElementById('save-btn');
         if (!btn.innerHTML.includes('*')) {
-            btn.innerHTML = '<i class="far fa-save"></i> Save *';
+            btn.innerHTML = `<i class="far fa-save"></i> ${t('btnSaveDirty')}`;
             btn.style.backgroundColor = 'var(--error)';
         }
+        syncMobileSaveButton(true);
         if (document.getElementById('auto-save-check').checked) {
             clearTimeout(autoSaveTimeout);
             autoSaveTimeout = setTimeout(() => {
@@ -278,14 +283,14 @@ function pathInDirectory(directory, name) {
 
 function updateMainFileLabel() {
     const label = document.getElementById('main-file-label');
+    const mobileLabel = document.getElementById('mobile-main-file-label');
+    const text = mainFilePath ? `(${mainFilePath.split('/').pop()})` : t('mainNone');
     if (label) {
-        if (mainFilePath) {
-            const fname = mainFilePath.split('/').pop();
-            label.textContent = `(${fname})`;
-            label.title = mainFilePath;
-        } else {
-            label.textContent = "(None)";
-        }
+        label.textContent = text;
+        if (mainFilePath) label.title = mainFilePath;
+    }
+    if (mobileLabel) {
+        mobileLabel.textContent = text;
     }
 }
 
@@ -376,9 +381,10 @@ function renderTree(node, container, prefix) {
         contentDiv.className = 'file-item';
 
         if (isDir) {
-            contentDiv.innerHTML = `<span class="caret"></span> <span class="icon"><i class="fas fa-folder"></i></span> ${key}`;
+            contentDiv.innerHTML = `<span class="caret"></span> <span class="icon"><i class="fas fa-folder"></i></span> <span class="file-item-label">${key}</span>`;
             contentDiv.dataset.path = fullPath;
             contentDiv.dataset.type = "directory";
+            appendMobileMenuButton(contentDiv, fullPath, "directory");
             contentDiv.onclick = function () {
                 selectFileTreeItem(fullPath, "directory");
                 const caret = this.querySelector('.caret');
@@ -431,10 +437,11 @@ function renderTree(node, container, prefix) {
                 mainIndicator = ' <span style="color:#f1c40f;">★</span>';
             }
 
-            contentDiv.innerHTML = `<span class="icon"><i class="${iconClass}"></i></span> ${key}${mainIndicator}`;
+            contentDiv.innerHTML = `<span class="icon"><i class="${iconClass}"></i></span> <span class="file-item-label">${key}${mainIndicator}</span>`;
             contentDiv.className = `file-item ${extraClass}`;
             contentDiv.dataset.path = fullPath;
             contentDiv.dataset.type = "file";
+            appendMobileMenuButton(contentDiv, fullPath, "file");
             contentDiv.onclick = () => openFile(fullPath);
             if (isImageFile(fullPath)) {
                 contentDiv.draggable = true;
@@ -519,8 +526,9 @@ function closeTab(path) {
         }
         localStorage.removeItem(lastFileStorageKey);
         setEditorContent('');
-        document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
-        document.getElementById('current-file').title = 'No file selected';
+        document.getElementById('current-file').innerHTML = `<i class="far fa-file"></i> <span>${t('noFileSelected')}</span>`;
+        document.getElementById('current-file').title = t('noFileSelected');
+        updateMobileCurrentFile(null);
         setPreviewMode('pdf');
         document.getElementById('pdf-preview').src = '';
         resetSaveButton();
@@ -563,10 +571,15 @@ function getFileIconClass(path) {
 
 function setPreviewMode(mode) {
     const pdfPreview = document.getElementById('pdf-preview');
+    const mobilePdfViewer = document.getElementById('mobile-pdf-viewer');
     const markdownPreview = document.getElementById('markdown-preview');
     if (!pdfPreview || !markdownPreview) return;
-    pdfPreview.style.display = mode === 'markdown' ? 'none' : 'block';
-    markdownPreview.style.display = mode === 'markdown' ? 'block' : 'none';
+    const isMarkdown = mode === 'markdown';
+    pdfPreview.style.display = isMarkdown ? 'none' : '';
+    if (mobilePdfViewer) {
+        mobilePdfViewer.style.display = isMarkdown ? 'none' : '';
+    }
+    markdownPreview.style.display = isMarkdown ? 'block' : 'none';
 }
 
 function showPreviewPanel() {
@@ -581,6 +594,9 @@ function showCodexPanel() {
     document.getElementById('codex-panel')?.classList.add('active');
     document.getElementById('preview-mode-pdf-btn')?.classList.remove('active');
     document.getElementById('preview-mode-codex-btn')?.classList.add('active');
+    if (isMobileViewport() && document.body.dataset.mobilePane !== 'codex') {
+        setMobilePane('codex');
+    }
     refreshCodexLoginStatus();
     document.getElementById('codex-input')?.focus();
 }
@@ -933,14 +949,16 @@ async function openFile(path) {
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="far fa-file-image"></i> <span>${path}</span>`;
         currentFileEl.title = path;
+        updateMobileCurrentFile(path);
 
         setPreviewMode('pdf');
-        document.getElementById('pdf-preview').src = `/api/raw/${encodeFilePath(path)}?t=${new Date().getTime()}`;
+        setPdfPreviewSource(`/api/raw/${encodeFilePath(path)}?t=${new Date().getTime()}`, { type: 'image' });
         rememberOpenFile(path);
         updateActiveFileInTree(path);
         updateButtonStates(path);
         resetSaveButton();
         setCompileButtonState('idle');
+        if (isMobileViewport()) setMobilePane('pdf');
         return;
     }
 
@@ -952,14 +970,16 @@ async function openFile(path) {
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="far fa-file-pdf"></i> <span>${path}</span>`;
         currentFileEl.title = path;
+        updateMobileCurrentFile(path);
 
         setPreviewMode('pdf');
-        document.getElementById('pdf-preview').src = `/pdf?file=${encodeURIComponent(path)}&t=${new Date().getTime()}`;
+        setPdfPreviewSource(`/pdf?file=${encodeURIComponent(path)}&t=${new Date().getTime()}`, { type: 'pdf' });
         rememberOpenFile(path);
         updateButtonStates(path);
         updateActiveFileInTree(path);
         resetSaveButton();
         setCompileButtonState('idle');
+        if (isMobileViewport()) setMobilePane('pdf');
 
         return;
     }
@@ -974,6 +994,7 @@ async function openFile(path) {
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
         currentFileEl.title = path;
+        updateMobileCurrentFile(path);
         if (isMarkdownFile(path)) {
             setPreviewMode('markdown');
             renderMarkdownPreview(data.content);
@@ -986,6 +1007,9 @@ async function openFile(path) {
         setCompileButtonState(path.endsWith('.tex') ? 'idle' : 'idle');
 
         updateButtonStates(path);
+        if (isMobileViewport() && document.body.dataset.mobilePane === 'files') {
+            setMobilePane('editor');
+        }
     } else {
         alert('Failed to load file');
     }
@@ -1021,9 +1045,10 @@ function updateActiveFileInTree(path) {
 
 function resetSaveButton() {
     const btn = document.getElementById('save-btn');
-    btn.innerHTML = '<i class="far fa-save"></i> Save';
+    btn.innerHTML = `<i class="far fa-save"></i> ${t('btnSave')}`;
     btn.style.backgroundColor = 'var(--primary)';
     btn.style.color = 'white';
+    syncMobileSaveButton(false);
 }
 
 function showFileContextMenu(x, y, options = {}) {
@@ -1228,18 +1253,20 @@ async function saveFile(silent = false) {
         if (!silent) {
             console.log('Saved manually');
             const btn = document.getElementById('save-btn');
-            btn.innerHTML = '<i class="fas fa-check"></i> Saved!';
+            btn.innerHTML = `<i class="fas fa-check"></i> ${t('btnSaved')}`;
             btn.style.backgroundColor = 'var(--success)';
+            syncMobileSaveButton(false);
             setTimeout(() => {
-                btn.innerHTML = '<i class="far fa-save"></i> Save';
+                btn.innerHTML = `<i class="far fa-save"></i> ${t('btnSave')}`;
                 btn.style.backgroundColor = 'var(--primary)';
             }, 1000);
         } else {
             const btn = document.getElementById('save-btn');
             if (btn.innerHTML.includes('*')) {
-                btn.innerHTML = '<i class="far fa-save"></i> Save';
+                btn.innerHTML = `<i class="far fa-save"></i> ${t('btnSave')}`;
                 btn.style.backgroundColor = 'var(--primary)';
             }
+            syncMobileSaveButton(false);
         }
     } else {
         if (!silent) alert('Failed to save');
@@ -1307,15 +1334,12 @@ async function compileLatex() {
             }
             if (tsGuide) tsGuide.style.display = 'none';
             if (data.pdf_path) {
-                const preview = document.getElementById('pdf-preview');
                 const pageHash = data.page ? `#page=${data.page}` : '';
                 const pdfUrl = `/pdf?file=${encodeURIComponent(data.pdf_path)}&t=${new Date().getTime()}${pageHash}`;
-                preview.src = pdfUrl;
-                if (preview.tagName === 'EMBED') {
-                    const parent = preview.parentElement;
-                    const newEmbed = preview.cloneNode();
-                    newEmbed.src = pdfUrl;
-                    parent.replaceChild(newEmbed, preview);
+                setPdfPreviewSource(pdfUrl, { type: 'pdf', page: data.page || 1 });
+                if (isMobileViewport() && document.body.dataset.mobilePane !== 'pdf') {
+                    const badge = document.getElementById('mobile-pdf-badge');
+                    if (badge) badge.style.display = 'block';
                 }
             }
         } else {
@@ -1337,23 +1361,28 @@ async function compileLatex() {
     }
 }
 
+let currentCompileButtonState = 'idle';
+
 function setCompileButtonState(state) {
+    currentCompileButtonState = state || 'idle';
     const btn = document.getElementById('compile-btn');
     btn.classList.remove('compiling', 'compiled', 'compile-error', 'compile-stale');
+    syncMobileCompileButton(state);
 
     if (state === 'compiling') {
         btn.classList.add('compiling');
-        btn.innerHTML = '<i class="fas fa-spinner"></i> Compiling...';
+        btn.innerHTML = `<i class="fas fa-spinner"></i> ${t('btnCompiling')}`;
         return;
     }
 
     if (state === 'compiled') {
         btn.classList.add('compiled');
-        btn.innerHTML = '<i class="fas fa-check"></i> Compiled';
+        btn.innerHTML = `<i class="fas fa-check"></i> ${t('btnCompiled')}`;
         setTimeout(() => {
             if (!isCompiling) {
+                currentCompileButtonState = 'idle';
                 btn.classList.remove('compiled');
-                btn.innerHTML = '<i class="fas fa-play"></i> Compile';
+                btn.innerHTML = `<i class="fas fa-play"></i> ${t('btnCompile')}`;
             }
         }, 1600);
         return;
@@ -1361,19 +1390,21 @@ function setCompileButtonState(state) {
 
     if (state === 'error') {
         btn.classList.add('compile-error');
-        btn.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Failed';
+        btn.innerHTML = `<i class="fas fa-exclamation-triangle"></i> ${t('btnCompileFailed')}`;
         return;
     }
 
-    btn.innerHTML = '<i class="fas fa-play"></i> Compile';
+    btn.innerHTML = `<i class="fas fa-play"></i> ${t('btnCompile')}`;
 }
 
 function markCompileStale() {
     if (isCompiling || !currentFilePath || !currentFilePath.endsWith('.tex')) return;
+    currentCompileButtonState = 'stale';
     const btn = document.getElementById('compile-btn');
     btn.classList.remove('compiled', 'compile-error');
     btn.classList.add('compile-stale');
-    btn.innerHTML = '<i class="fas fa-play"></i> Compile *';
+    btn.innerHTML = `<i class="fas fa-play"></i> ${t('btnCompileDirty')}`;
+    syncMobileCompileButton('stale');
 }
 
 function encodeFilePath(path) {
@@ -1636,8 +1667,9 @@ async function deleteContextTarget() {
     if (currentFilePath && currentFilePath.startsWith(`${path}/`)) {
         currentFilePath = null;
         setEditorContent('');
-        document.getElementById('current-file').innerHTML = '<i class="far fa-file"></i> <span>No file selected</span>';
-        document.getElementById('current-file').title = 'No file selected';
+        document.getElementById('current-file').innerHTML = `<i class="far fa-file"></i> <span>${t('noFileSelected')}</span>`;
+        document.getElementById('current-file').title = t('noFileSelected');
+        updateMobileCurrentFile(null);
         document.getElementById('pdf-preview').src = '';
     }
     renderOpenTabs();
@@ -2312,6 +2344,7 @@ function updateOutline() {
             item.textContent = title;
             item.title = title;
             item.onclick = () => {
+                if (isMobileViewport()) setMobilePane('editor');
                 editor.setCursor({ line: lineNo, ch: 0 });
                 editor.focus();
                 editor.scrollIntoView({ line: lineNo, ch: 0 }, 120);
@@ -2842,4 +2875,961 @@ async function readResponseData(response) {
     } catch (e) {
         return { detail: text };
     }
+}
+
+// ============================================================
+// Mobile UI (No Horizontal Scroll), PDF.js Renderer & PWA Support
+// ============================================================
+
+const MOBILE_BREAKPOINT = 768;
+let mobilePdfState = {
+    url: '',
+    type: 'pdf',
+    targetPage: 1,
+    zoomMultiplier: 1.0,
+    totalPages: 0,
+    renderToken: 0,
+    needsRender: false
+};
+
+function isMobileViewport() {
+    return window.innerWidth <= MOBILE_BREAKPOINT;
+}
+
+function registerPwaServiceWorker() {
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch((err) => {
+            console.warn('Service Worker registration failed:', err);
+        });
+    }
+}
+
+function initMobileSupport() {
+    if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    const savedPane = sessionStorage.getItem('latex_mobile_pane') || 'editor';
+    setMobilePane(savedPane, { skipFocus: true });
+    syncMobileToolCheckboxes();
+
+    ['auto-save-check', 'auto-compile-check', 'compile-main-check'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', syncMobileToolCheckboxes);
+        }
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            if (editor) editor.refresh();
+            if (isMobileViewport() && document.body.dataset.mobilePane === 'pdf' && mobilePdfState.url && mobilePdfState.type === 'pdf') {
+                renderMobilePdf(mobilePdfState.url, mobilePdfState.targetPage);
+            }
+        }, 250);
+    });
+
+    const pdfScroll = document.getElementById('mobile-pdf-scroll');
+    if (pdfScroll) {
+        pdfScroll.addEventListener('scroll', updateMobilePdfVisiblePage, { passive: true });
+    }
+}
+
+function updateMobileCurrentFile(path) {
+    const el = document.getElementById('mobile-current-file');
+    if (!el) return;
+    if (!path) {
+        el.innerHTML = `<i class="far fa-file"></i> <span>${t('noFileSelected')}</span>`;
+        return;
+    }
+    const baseName = path.split('/').pop();
+    el.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${baseName}</span>`;
+    el.title = path;
+}
+
+function toggleMobileToolsSheet() {
+    const sheet = document.getElementById('mobile-tools-sheet');
+    const btn = document.getElementById('mobile-tools-toggle-btn');
+    if (!sheet) return;
+    const isOpen = sheet.style.display !== 'none';
+    sheet.style.display = isOpen ? 'none' : 'block';
+    if (btn) btn.classList.toggle('active', !isOpen);
+    if (!isOpen) syncMobileToolCheckboxes();
+}
+
+function closeMobileToolsSheet() {
+    const sheet = document.getElementById('mobile-tools-sheet');
+    const btn = document.getElementById('mobile-tools-toggle-btn');
+    if (sheet) sheet.style.display = 'none';
+    if (btn) btn.classList.remove('active');
+}
+
+function syncMobileToolCheckboxes() {
+    const pairs = [
+        ['auto-save-check', 'mobile-auto-save-check'],
+        ['auto-compile-check', 'mobile-auto-compile-check'],
+        ['compile-main-check', 'mobile-compile-main-check']
+    ];
+    pairs.forEach(([desktopId, mobileId]) => {
+        const d = document.getElementById(desktopId);
+        const m = document.getElementById(mobileId);
+        if (d && m) m.checked = d.checked;
+    });
+}
+
+function syncCheckboxFromMobile(desktopId, checked) {
+    const d = document.getElementById(desktopId);
+    if (d) d.checked = checked;
+}
+
+function toggleMobileLatexMore() {
+    const extra = document.getElementById('mobile-latex-row-extra');
+    const btn = document.getElementById('mobile-latex-more-btn');
+    if (!extra) return;
+    const isOpen = extra.style.display !== 'none';
+    extra.style.display = isOpen ? 'none' : 'grid';
+    if (btn) {
+        btn.classList.toggle('active', !isOpen);
+        btn.innerHTML = isOpen
+            ? '<i class="fas fa-chevron-up"></i>'
+            : '<i class="fas fa-chevron-down"></i>';
+    }
+}
+
+function setMobilePane(pane, options = {}) {
+    const validPanes = ['files', 'editor', 'pdf', 'codex'];
+    const nextPane = validPanes.includes(pane) ? pane : 'editor';
+    document.body.dataset.mobilePane = nextPane;
+    sessionStorage.setItem('latex_mobile_pane', nextPane);
+    closeMobileToolsSheet();
+
+    document.querySelectorAll('.mobile-nav-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mobilePane === nextPane);
+    });
+
+    if (nextPane === 'pdf') {
+        showPreviewPanel();
+        const badge = document.getElementById('mobile-pdf-badge');
+        if (badge) badge.style.display = 'none';
+        if (mobilePdfState.needsRender && mobilePdfState.url) {
+            renderMobilePreviewAsset();
+        }
+    } else if (nextPane === 'codex') {
+        document.getElementById('preview-panel')?.classList.remove('active');
+        document.getElementById('codex-panel')?.classList.add('active');
+        document.getElementById('preview-mode-pdf-btn')?.classList.remove('active');
+        document.getElementById('preview-mode-codex-btn')?.classList.add('active');
+        refreshCodexLoginStatus();
+        if (!options.skipFocus) {
+            document.getElementById('codex-input')?.focus();
+        }
+    } else if (nextPane === 'editor') {
+        setTimeout(() => {
+            if (editor) editor.refresh();
+        }, 60);
+    }
+}
+
+function appendMobileMenuButton(contentDiv, path, type) {
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'file-item-menu-btn';
+    menuBtn.title = 'メニュー';
+    menuBtn.innerHTML = '<i class="fas fa-ellipsis-v"></i>';
+    menuBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = menuBtn.getBoundingClientRect();
+        const directory = type === 'directory'
+            ? path
+            : (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
+        if (type === 'file') {
+            selectFileTreeItem(path, 'file');
+        }
+        showFileContextMenu(Math.max(8, rect.left - 120), rect.bottom + 4, {
+            directory,
+            targetPath: path,
+            targetType: type
+        });
+    });
+    contentDiv.appendChild(menuBtn);
+}
+
+function syncMobileSaveButton(isDirty) {
+    const mobileSave = document.getElementById('mobile-save-btn');
+    if (!mobileSave) return;
+    mobileSave.classList.toggle('is-dirty', Boolean(isDirty));
+}
+
+function syncMobileCompileButton(state) {
+    const mobileCompile = document.getElementById('mobile-compile-btn');
+    if (!mobileCompile) return;
+    mobileCompile.classList.remove('compiling', 'compiled', 'compile-error', 'compile-stale');
+    if (state === 'compiling') {
+        mobileCompile.classList.add('compiling');
+        mobileCompile.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+    } else if (state === 'compiled') {
+        mobileCompile.classList.add('compiled');
+        mobileCompile.innerHTML = '<i class="fas fa-check"></i>';
+        setTimeout(() => {
+            if (!isCompiling) {
+                mobileCompile.classList.remove('compiled');
+                mobileCompile.innerHTML = '<i class="fas fa-play"></i>';
+            }
+        }, 1600);
+    } else if (state === 'error') {
+        mobileCompile.classList.add('compile-error');
+        mobileCompile.innerHTML = '<i class="fas fa-exclamation-triangle"></i>';
+    } else if (state === 'stale') {
+        mobileCompile.classList.add('compile-stale');
+        mobileCompile.innerHTML = '<i class="fas fa-play"></i>';
+    } else {
+        mobileCompile.innerHTML = '<i class="fas fa-play"></i>';
+    }
+}
+
+function insertLatexQuick(snippet, cursorBack = 0) {
+    if (!editor || editor.getOption('readOnly')) return;
+    const doc = editor.getDoc();
+    const selection = doc.getSelection();
+
+    const pairMap = {
+        '{}': ['{', '}'],
+        '$$': ['$', '$'],
+        '[]': ['[', ']'],
+        '()': ['(', ')']
+    };
+    if (selection && pairMap[snippet]) {
+        const [openCh, closeCh] = pairMap[snippet];
+        doc.replaceSelection(openCh + selection + closeCh, 'around');
+        editor.focus();
+        return;
+    }
+
+    doc.replaceSelection(snippet, 'end');
+    if (cursorBack > 0) {
+        const cursor = doc.getCursor();
+        doc.setCursor({ line: cursor.line, ch: Math.max(0, cursor.ch - cursorBack) });
+    }
+    editor.focus();
+}
+
+function mobileEditorUndo() {
+    if (!editor || editor.getOption('readOnly')) return;
+    editor.undo();
+    editor.focus();
+}
+
+function mobileEditorRedo() {
+    if (!editor || editor.getOption('readOnly')) return;
+    editor.redo();
+    editor.focus();
+}
+
+function setPdfPreviewSource(url, options = {}) {
+    const type = options.type || 'pdf';
+    const page = Number(options.page) || 1;
+    const preview = document.getElementById('pdf-preview');
+
+    if (preview) {
+        preview.src = url;
+        if (preview.tagName === 'EMBED') {
+            const parent = preview.parentElement;
+            const newEmbed = preview.cloneNode();
+            newEmbed.src = url;
+            parent.replaceChild(newEmbed, preview);
+        }
+    }
+
+    const openLink = document.getElementById('mobile-pdf-open-link');
+    if (openLink) {
+        openLink.href = url || '#';
+    }
+
+    mobilePdfState.url = url || '';
+    mobilePdfState.type = type;
+    mobilePdfState.targetPage = page;
+    mobilePdfState.needsRender = true;
+
+    if (isMobileViewport() && document.body.dataset.mobilePane === 'pdf') {
+        renderMobilePreviewAsset();
+    }
+}
+
+function renderMobilePreviewAsset() {
+    const pagesEl = document.getElementById('mobile-pdf-pages');
+    const emptyEl = document.getElementById('mobile-pdf-empty');
+    const imgEl = document.getElementById('mobile-image-preview');
+    const pageInfoEl = document.getElementById('mobile-pdf-page-info');
+    if (!pagesEl || !emptyEl || !imgEl) return;
+
+    mobilePdfState.needsRender = false;
+
+    if (!mobilePdfState.url) {
+        pagesEl.innerHTML = '';
+        imgEl.style.display = 'none';
+        emptyEl.style.display = 'block';
+        if (pageInfoEl) pageInfoEl.textContent = '-';
+        return;
+    }
+
+    emptyEl.style.display = 'none';
+
+    if (mobilePdfState.type === 'image') {
+        pagesEl.innerHTML = '';
+        imgEl.src = mobilePdfState.url;
+        imgEl.style.display = 'block';
+        if (pageInfoEl) pageInfoEl.textContent = 'Image';
+        return;
+    }
+
+    imgEl.style.display = 'none';
+    renderMobilePdf(mobilePdfState.url, mobilePdfState.targetPage);
+}
+
+async function renderMobilePdf(url, targetPage = 1) {
+    const pagesEl = document.getElementById('mobile-pdf-pages');
+    const emptyEl = document.getElementById('mobile-pdf-empty');
+    const pageInfoEl = document.getElementById('mobile-pdf-page-info');
+    const scrollEl = document.getElementById('mobile-pdf-scroll');
+    if (!pagesEl || !scrollEl) return;
+
+    if (typeof pdfjsLib === 'undefined') {
+        pagesEl.innerHTML = '';
+        if (emptyEl) {
+            emptyEl.innerHTML = `PDFビューアの読み込みに失敗しました。<a href="${url}" target="_blank" rel="noopener" style="color: var(--primary);">別タブでPDFを開く</a>`;
+            emptyEl.style.display = 'block';
+        }
+        return;
+    }
+
+    const token = ++mobilePdfState.renderToken;
+    const cleanUrl = url.split('#')[0];
+    if (pageInfoEl) pageInfoEl.textContent = 'Loading...';
+
+    try {
+        const loadingTask = pdfjsLib.getDocument(cleanUrl);
+        const pdf = await loadingTask.promise;
+        if (token !== mobilePdfState.renderToken) return;
+
+        mobilePdfState.totalPages = pdf.numPages;
+        pagesEl.innerHTML = '';
+
+        const containerWidth = Math.max(280, scrollEl.clientWidth - 16);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+            const page = await pdf.getPage(pageNum);
+            if (token !== mobilePdfState.renderToken) return;
+
+            const baseViewport = page.getViewport({ scale: 1 });
+            const fitScale = containerWidth / baseViewport.width;
+            const cssScale = fitScale * mobilePdfState.zoomMultiplier;
+            const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'mobile-pdf-page-wrapper';
+            wrapper.dataset.pageNumber = String(pageNum);
+
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.floor(renderViewport.width);
+            canvas.height = Math.floor(renderViewport.height);
+            canvas.style.width = `${Math.floor(baseViewport.width * cssScale)}px`;
+            canvas.style.height = `${Math.floor(baseViewport.height * cssScale)}px`;
+
+            wrapper.appendChild(canvas);
+            pagesEl.appendChild(wrapper);
+
+            const ctx = canvas.getContext('2d');
+            await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+        }
+
+        const clampedPage = Math.max(1, Math.min(targetPage, pdf.numPages));
+        if (pageInfoEl) pageInfoEl.textContent = `${clampedPage} / ${pdf.numPages}`;
+        updateMobileZoomLabel();
+
+        const targetEl = pagesEl.querySelector(`[data-page-number="${clampedPage}"]`);
+        if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
+    } catch (err) {
+        if (token !== mobilePdfState.renderToken) return;
+        console.error('Mobile PDF render error:', err);
+        pagesEl.innerHTML = '';
+        if (emptyEl) {
+            emptyEl.innerHTML = `PDFを表示できませんでした。<a href="${cleanUrl}" target="_blank" rel="noopener" style="color: var(--primary);">別タブで開く</a>`;
+            emptyEl.style.display = 'block';
+        }
+        if (pageInfoEl) pageInfoEl.textContent = 'Error';
+    }
+}
+
+function updateMobilePdfVisiblePage() {
+    const scrollEl = document.getElementById('mobile-pdf-scroll');
+    const pageInfoEl = document.getElementById('mobile-pdf-page-info');
+    if (!scrollEl || !pageInfoEl || !mobilePdfState.totalPages) return;
+
+    const wrappers = scrollEl.querySelectorAll('.mobile-pdf-page-wrapper');
+    if (!wrappers.length) return;
+
+    const scrollTop = scrollEl.scrollTop + 40;
+    let currentPage = 1;
+    wrappers.forEach((wrapper) => {
+        if (wrapper.offsetTop <= scrollTop) {
+            currentPage = Number(wrapper.dataset.pageNumber) || currentPage;
+        }
+    });
+    mobilePdfState.targetPage = currentPage;
+    pageInfoEl.textContent = `${currentPage} / ${mobilePdfState.totalPages}`;
+}
+
+function updateMobileZoomLabel() {
+    const label = document.getElementById('mobile-pdf-zoom-label');
+    if (!label) return;
+    label.textContent = Math.abs(mobilePdfState.zoomMultiplier - 1.0) < 0.05
+        ? 'Fit'
+        : `${Math.round(mobilePdfState.zoomMultiplier * 100)}%`;
+}
+
+function adjustMobilePdfZoom(delta) {
+    mobilePdfState.zoomMultiplier = Math.max(0.6, Math.min(2.6, +(mobilePdfState.zoomMultiplier + delta).toFixed(2)));
+    updateMobileZoomLabel();
+    if (mobilePdfState.url && mobilePdfState.type === 'pdf') {
+        renderMobilePdf(mobilePdfState.url, mobilePdfState.targetPage);
+    }
+}
+
+function resetMobilePdfZoom() {
+    mobilePdfState.zoomMultiplier = 1.0;
+    updateMobileZoomLabel();
+    if (mobilePdfState.url && mobilePdfState.type === 'pdf') {
+        renderMobilePdf(mobilePdfState.url, mobilePdfState.targetPage);
+    }
+}
+
+// ============================================================
+// UI Language (JP default / EN toggle), Feature Tooltips & Guide
+// ============================================================
+
+const UI_LANG_STORAGE_KEY = 'latex_ui_lang';
+let currentUiLang = localStorage.getItem(UI_LANG_STORAGE_KEY) || 'ja';
+let currentGuideTab = 'quickstart';
+
+const UI_STRINGS = {
+    ja: {
+        tabFiles: 'ファイル',
+        tabOutline: '目次',
+        filesHeading: 'ファイル',
+        outlineHeading: '目次',
+        showAllFiles: 'すべて表示',
+        noFileSelected: 'ファイル未選択',
+        mobileInsertSection: '挿入',
+        mobileManageSection: '管理・設定',
+        btnSubsec: '小節',
+        btnImage: '画像',
+        btnSide: '並列画像',
+        btnCite: '引用',
+        btnTable: '表',
+        btnList: 'リスト',
+        btnRef: '文献追加',
+        btnEq: '数式',
+        btnPage: '改ページ',
+        btnGit: 'Git',
+        btnUpdate: '更新',
+        btnCodex: 'Codex',
+        btnSearch: '検索',
+        btnGuide: '使い方',
+        btnSave: '保存',
+        btnSaveDirty: '保存 *',
+        btnSaved: '保存済',
+        autoSave: '自動保存',
+        autoCompile: '自動コンパイル',
+        btnSetMain: 'メイン設定',
+        mainNone: '(未設定)',
+        btnCompile: 'コンパイル',
+        btnCompileDirty: 'コンパイル *',
+        btnCompiling: 'コンパイル中...',
+        btnCompiled: '完了',
+        btnCompileFailed: '失敗',
+        searchPlaceholder: '検索',
+        replacePlaceholder: '置換',
+        btnPrev: '前へ',
+        btnNext: '次へ',
+        btnReplace: '置換',
+        btnReplaceAll: 'すべて',
+        btnClose: '閉じる',
+        buildLogs: 'ビルドログ',
+        tabPreview: 'プレビュー',
+        tabCodex: 'Codex',
+        mobileFiles: 'ファイル',
+        mobileEditor: '編集',
+        mobilePdf: 'PDF',
+        mobileCodex: 'Codex',
+        ctxNewFile: '新規ファイル',
+        ctxNewFolder: '新規フォルダ',
+        ctxUpload: 'アップロード',
+        ctxRename: '名前変更',
+        ctxDelete: '削除',
+        langLabel: '日本語',
+        guideModalTitle: '使い方ガイド・チュートリアル',
+        guideTabStart: '基本の使い方',
+        guideTabButtons: 'ボタン機能一覧',
+        guideTabTips: '便利機能・ショートカット',
+        guideSwitchLang: 'English に切り替え'
+    },
+    en: {
+        tabFiles: 'Files',
+        tabOutline: 'Outline',
+        filesHeading: 'Files',
+        outlineHeading: 'Outline',
+        showAllFiles: 'Show All',
+        noFileSelected: 'No file selected',
+        mobileInsertSection: 'Insert',
+        mobileManageSection: 'Manage & Settings',
+        btnSubsec: '+Subsec',
+        btnImage: 'Image',
+        btnSide: 'Side',
+        btnCite: 'Cite',
+        btnTable: 'Table',
+        btnList: 'List',
+        btnRef: '+Ref',
+        btnEq: 'Eq',
+        btnPage: '+Page',
+        btnGit: 'Git',
+        btnUpdate: 'Update',
+        btnCodex: 'Codex',
+        btnSearch: 'Search',
+        btnGuide: 'Guide',
+        btnSave: 'Save',
+        btnSaveDirty: 'Save *',
+        btnSaved: 'Saved!',
+        autoSave: 'Auto Save',
+        autoCompile: 'Auto Compile',
+        btnSetMain: 'Set Main',
+        mainNone: '(None)',
+        btnCompile: 'Compile',
+        btnCompileDirty: 'Compile *',
+        btnCompiling: 'Compiling...',
+        btnCompiled: 'Compiled',
+        btnCompileFailed: 'Failed',
+        searchPlaceholder: 'Search',
+        replacePlaceholder: 'Replace',
+        btnPrev: 'Prev',
+        btnNext: 'Next',
+        btnReplace: 'Replace',
+        btnReplaceAll: 'All',
+        btnClose: 'Close',
+        buildLogs: 'Build Logs',
+        tabPreview: 'Preview',
+        tabCodex: 'Codex',
+        mobileFiles: 'Files',
+        mobileEditor: 'Editor',
+        mobilePdf: 'PDF',
+        mobileCodex: 'Codex',
+        ctxNewFile: 'New File',
+        ctxNewFolder: 'New Folder',
+        ctxUpload: 'Upload',
+        ctxRename: 'Rename',
+        ctxDelete: 'Delete',
+        langLabel: 'EN',
+        guideModalTitle: 'User Guide & Tutorial',
+        guideTabStart: 'Quick Start',
+        guideTabButtons: 'Button Reference',
+        guideTabTips: 'Tips & Shortcuts',
+        guideSwitchLang: '日本語に切り替え'
+    }
+};
+
+const FEATURE_TOOLTIPS = {
+    ja: {
+        sidebarToggle: ['サイドバー開閉 (Ctrl+B)', 'ファイル一覧や目次パネルを折りたたんで編集領域を広げます。'],
+        tabFiles: ['ファイル一覧', 'プロジェクト内の .tex / 画像 / フォルダを表示・管理します。'],
+        tabOutline: ['目次（アウトライン）', '開いている .tex の章・節を一覧表示し、クリックで該当行へジャンプします。'],
+        newFile: ['新規ファイル作成', '選択中フォルダ（または直下）に新しい .tex などのファイルを作成します。'],
+        newFolder: ['新規フォルダ作成', '論文や画像を整理するための新しいフォルダを作成します。'],
+        uploadFile: ['ファイルアップロード', 'PC・スマホ内の画像やスタイルファイルをプロジェクトへ追加します。'],
+        deleteItem: ['選択項目を削除', '現在選択しているファイルまたはフォルダを削除します。'],
+        showAllFiles: ['すべてのファイルを表示', '通常非表示の補助ファイル（.aux / .log 等）も一覧に表示します。'],
+        subsec: ['小節を挿入', 'カーソル位置に \\subsection{} テンプレートを挿入します。'],
+        image: ['画像を挿入', '画像をアップロードまたは既存画像から選び、figure 環境を挿入します。'],
+        sideBySide: ['並列画像を挿入', '2枚以上の画像を横並び（minipage / subfigure）で挿入します。'],
+        cite: ['文献を引用', '.bib や文献一覧から選択して \\cite{} を挿入します。'],
+        table: ['表を挿入', '行数・列数を指定して table / tabular 環境のひな形を作成します。'],
+        list: ['リストを挿入', '箇条書き（itemize）や番号付きリスト（enumerate）を挿入します。'],
+        addRef: ['参考文献を追加', '論文やWebサイトの情報を入力して .bib または thebibliography に追加します。'],
+        equation: ['数式を挿入', 'equation / align などの数式環境を簡単に挿入します。'],
+        newPage: ['改ページを挿入', 'カーソル位置に \\newpage を挿入します。'],
+        git: ['Git 管理（documents/）', '論文用リポジトリの初期設定、差分確認、コミット、GitHub への push / pull を行います。'],
+        update: ['ツール本体の更新確認', '配布元リポジトリからエディタ本体の最新版を確認・適用します（論文は上書きされません）。'],
+        codex: ['Codex AI チャット', '現在開いているファイルとカーソル位置を共有して、AI に文章修正や LaTeX 編集を依頼できます。'],
+        search: ['検索と置換 (Ctrl+F)', 'エディタ内の文字列を検索・一括置換します。'],
+        guide: ['使い方ガイド・チュートリアル', '基本の執筆手順、各ボタンの機能一覧、ショートカットキーを確認できます。'],
+        langToggle: ['表示言語を切り替え', 'ボタンや説明の表示を「日本語 ⇔ English」で切り替えます。'],
+        save: ['保存 (Ctrl+S)', '現在編集中のファイルを保存します。未保存時は赤く「*」が付きます。'],
+        autoSave: ['自動保存', '入力を止めて約1秒後に自動でファイルを保存します。'],
+        autoCompile: ['自動コンパイル', 'ファイル保存時に自動で PDF を再コンパイルします。'],
+        setMain: ['メインファイルに設定', '現在開いている .tex をコンパイル対象（親ファイル）として固定します。'],
+        compileMain: ['メインファイルをコンパイル', 'ON にすると、分割ファイル編集中でも常にメイン .tex をコンパイルします。'],
+        compile: ['PDF コンパイル', 'latexmk を実行して PDF を生成し、カーソル位置のページをプレビューします。'],
+        copyLogs: ['ログをコピー', 'コンパイルログをクリップボードへコピーします。'],
+        closeLogs: ['ログを閉じる', 'ビルドログ表示欄を閉じます。'],
+        previewTab: ['PDF プレビュー', 'コンパイルした PDF や Markdown のプレビューを表示します。'],
+        codexTab: ['Codex チャット', '右側ペインを Codex AI とのチャット画面に切り替えます。']
+    },
+    en: {
+        sidebarToggle: ['Toggle Sidebar (Ctrl+B)', 'Collapse or expand the file explorer and outline panel.'],
+        tabFiles: ['Files', 'Browse and manage .tex files, images, and folders.'],
+        tabOutline: ['Outline', 'List sections in the current .tex file and jump on click.'],
+        newFile: ['New File', 'Create a new file in the selected folder or root.'],
+        newFolder: ['New Folder', 'Create a new folder to organize documents or images.'],
+        uploadFile: ['Upload File', 'Upload images or files from your device.'],
+        deleteItem: ['Delete Selected', 'Delete the currently selected file or folder.'],
+        showAllFiles: ['Show All Files', 'Also display auxiliary build files such as .aux and .log.'],
+        subsec: ['Insert Subsection', 'Insert a \\subsection{} template at the cursor.'],
+        image: ['Insert Image', 'Upload or choose an existing image and insert a figure block.'],
+        sideBySide: ['Side-by-Side Images', 'Insert multiple images side by side.'],
+        cite: ['Insert Citation', 'Pick an entry from your bibliography and insert \\cite{}.'],
+        table: ['Insert Table', 'Generate a table / tabular template with chosen rows and columns.'],
+        list: ['Insert List', 'Insert an itemized or numbered list template.'],
+        addRef: ['Add Reference', 'Add a paper or website reference to .bib or thebibliography.'],
+        equation: ['Insert Equation', 'Insert a LaTeX math environment template.'],
+        newPage: ['Insert New Page', 'Insert \\newpage at the cursor position.'],
+        git: ['Git Source Control', 'Configure SSH/remote, inspect diffs, commit, and push/pull documents/.'],
+        update: ['Tool Update', 'Check and apply updates to the editor itself without overwriting your papers.'],
+        codex: ['Codex AI Chat', 'Ask Codex AI to edit or polish your current LaTeX file.'],
+        search: ['Search & Replace (Ctrl+F)', 'Find and replace text in the current file.'],
+        guide: ['User Guide & Tutorial', 'Open the step-by-step tutorial, button reference, and shortcuts.'],
+        langToggle: ['Switch Language', 'Toggle UI labels and tooltips between Japanese and English.'],
+        save: ['Save (Ctrl+S)', 'Save the current file. Turns red with "*" when unsaved.'],
+        autoSave: ['Auto Save', 'Automatically save changes 1 second after typing stops.'],
+        autoCompile: ['Auto Compile', 'Automatically recompile PDF right after saving.'],
+        setMain: ['Set as Main File', 'Pin the current .tex file as the main compilation target.'],
+        compileMain: ['Compile Main File', 'Always compile the pinned main .tex even when editing subfiles.'],
+        compile: ['Compile PDF', 'Run latexmk and jump preview to the cursor page.'],
+        copyLogs: ['Copy Logs', 'Copy build logs to clipboard.'],
+        closeLogs: ['Close Logs', 'Hide the build log panel.'],
+        previewTab: ['PDF Preview', 'Show compiled PDF or Markdown preview.'],
+        codexTab: ['Codex Chat', 'Switch the right pane to the Codex AI chat panel.']
+    }
+};
+
+function t(key) {
+    const dict = UI_STRINGS[currentUiLang] || UI_STRINGS.ja;
+    return dict[key] !== undefined ? dict[key] : (UI_STRINGS.ja[key] || key);
+}
+
+function initUiLanguage() {
+    applyUiLanguage();
+}
+
+function toggleUiLanguage() {
+    currentUiLang = currentUiLang === 'ja' ? 'en' : 'ja';
+    localStorage.setItem(UI_LANG_STORAGE_KEY, currentUiLang);
+    applyUiLanguage();
+}
+
+function applyUiLanguage() {
+    document.documentElement.lang = currentUiLang;
+
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (key) el.textContent = t(key);
+    });
+
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+        const key = el.getAttribute('data-i18n-placeholder');
+        if (key) el.placeholder = t(key);
+    });
+
+    const langLabel = document.getElementById('lang-toggle-label');
+    if (langLabel) langLabel.textContent = t('langLabel');
+
+    const saveBtn = document.getElementById('save-btn');
+    if (saveBtn) {
+        const isDirty = editor ? !editor.isClean() : saveBtn.innerHTML.includes('*');
+        saveBtn.innerHTML = `<i class="far fa-save"></i> ${isDirty ? t('btnSaveDirty') : t('btnSave')}`;
+    }
+
+    if (currentCompileButtonState === 'stale') {
+        markCompileStale();
+    } else {
+        setCompileButtonState(currentCompileButtonState);
+    }
+
+    updateMainFileLabel();
+
+    if (!currentFilePath) {
+        const currentFileEl = document.getElementById('current-file');
+        if (currentFileEl) {
+            currentFileEl.innerHTML = `<i class="far fa-file"></i> <span>${t('noFileSelected')}</span>`;
+            currentFileEl.title = t('noFileSelected');
+        }
+        updateMobileCurrentFile(null);
+    }
+
+    const guideModal = document.getElementById('guide-modal');
+    if (guideModal && guideModal.style.display === 'block') {
+        renderGuideContent();
+    }
+}
+
+function initFeatureTooltips() {
+    const tooltip = document.getElementById('feature-tooltip');
+    const titleEl = document.getElementById('feature-tooltip-title');
+    const descEl = document.getElementById('feature-tooltip-desc');
+    if (!tooltip || !titleEl || !descEl) return;
+
+    let activeTarget = null;
+    let showTimer = null;
+
+    const hideTooltip = () => {
+        clearTimeout(showTimer);
+        activeTarget = null;
+        tooltip.classList.remove('visible');
+        tooltip.setAttribute('aria-hidden', 'true');
+    };
+
+    const positionTooltip = (target) => {
+        const rect = target.getBoundingClientRect();
+        const pad = 8;
+        tooltip.style.left = '0px';
+        tooltip.style.top = '0px';
+        const tipRect = tooltip.getBoundingClientRect();
+
+        let left = rect.left + rect.width / 2 - tipRect.width / 2;
+        left = Math.max(pad, Math.min(left, window.innerWidth - tipRect.width - pad));
+
+        let top = rect.bottom + 8;
+        if (top + tipRect.height + pad > window.innerHeight) {
+            top = Math.max(pad, rect.top - tipRect.height - 8);
+        }
+
+        tooltip.style.left = `${Math.round(left)}px`;
+        tooltip.style.top = `${Math.round(top)}px`;
+    };
+
+    document.addEventListener('pointerover', (event) => {
+        if (event.pointerType && event.pointerType !== 'mouse') return;
+        const target = event.target.closest('[data-tip]');
+        if (!target || target === activeTarget) return;
+
+        const key = target.getAttribute('data-tip');
+        const tips = FEATURE_TOOLTIPS[currentUiLang] || FEATURE_TOOLTIPS.ja;
+        const entry = tips[key];
+        if (!entry) return;
+
+        activeTarget = target;
+        clearTimeout(showTimer);
+        showTimer = setTimeout(() => {
+            if (activeTarget !== target) return;
+            titleEl.textContent = entry[0];
+            descEl.textContent = entry[1];
+            tooltip.classList.add('visible');
+            tooltip.setAttribute('aria-hidden', 'false');
+            positionTooltip(target);
+        }, 120);
+    });
+
+    document.addEventListener('pointerout', (event) => {
+        if (!activeTarget) return;
+        const related = event.relatedTarget;
+        if (related && activeTarget.contains(related)) return;
+        if (event.target.closest('[data-tip]') === activeTarget) {
+            hideTooltip();
+        }
+    });
+
+    document.addEventListener('pointerdown', hideTooltip, true);
+    document.addEventListener('scroll', hideTooltip, true);
+    window.addEventListener('blur', hideTooltip);
+}
+
+function showGuideModal(tabName = 'quickstart') {
+    const modal = document.getElementById('guide-modal');
+    if (!modal) return;
+    currentGuideTab = tabName;
+    modal.style.display = 'block';
+    switchGuideTab(tabName);
+}
+
+function switchGuideTab(tabName) {
+    currentGuideTab = tabName;
+    document.querySelectorAll('.guide-tab-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.guideTab === tabName);
+    });
+    renderGuideContent();
+}
+
+function renderGuideContent() {
+    const body = document.getElementById('guide-body');
+    if (!body) return;
+
+    if (currentUiLang === 'en') {
+        if (currentGuideTab === 'quickstart') {
+            body.innerHTML = `
+                <div class="guide-steps">
+                    <div class="guide-step">
+                        <div class="guide-step-num">1</div>
+                        <div>
+                            <h4>Create or Open a .tex File</h4>
+                            <p>Select a file from the left <strong>Files</strong> sidebar, or click the <i class="fas fa-file-circle-plus"></i> icon to create a new file. Keeping your papers under <code>documents/</code> keeps them separated from the editor files.</p>
+                        </div>
+                    </div>
+                    <div class="guide-step">
+                        <div class="guide-step-num">2</div>
+                        <div>
+                            <h4>Write & Insert Elements</h4>
+                            <p>Edit LaTeX in the center editor. Use toolbar buttons to insert figures, tables, equations, lists, and citations. With <strong>Auto Save</strong> ON, changes are saved automatically.</p>
+                        </div>
+                    </div>
+                    <div class="guide-step">
+                        <div class="guide-step-num">3</div>
+                        <div>
+                            <h4>Compile & Preview PDF</h4>
+                            <p>Click <strong>Compile</strong> (or enable <strong>Auto Compile</strong>) to build the PDF on the right. Preview jumps automatically to the page corresponding to your cursor line.</p>
+                        </div>
+                    </div>
+                    <div class="guide-step">
+                        <div class="guide-step-num">4</div>
+                        <div>
+                            <h4>Back Up with Git / Ask Codex AI</h4>
+                            <p>Use <strong>Git</strong> to commit and push <code>documents/</code> to your private GitHub repo, or open <strong>Codex</strong> to ask AI to edit or proofread your text.</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+        if (currentGuideTab === 'buttons') {
+            const items = [
+                ['fas fa-heading', '+Subsec', 'Insert a \\subsection{} block.'],
+                ['far fa-image', 'Image', 'Upload or select an existing image and insert a figure.'],
+                ['fas fa-columns', 'Side', 'Insert multiple images side by side.'],
+                ['fas fa-quote-right', 'Cite', 'Select a reference and insert \\cite{}.'],
+                ['fas fa-table', 'Table', 'Create a LaTeX table template by rows/columns.'],
+                ['fas fa-list-ol', 'List', 'Insert bulleted or numbered lists.'],
+                ['fas fa-book', '+Ref', 'Add a new reference to .bib or thebibliography.'],
+                ['fas fa-square-root-variable', 'Eq', 'Insert an equation environment.'],
+                ['fas fa-file-export', '+Page', 'Insert \\newpage at the cursor.'],
+                ['fab fa-git-alt', 'Git', 'Manage Git diffs, commits, SSH keys, and push/pull.'],
+                ['fas fa-cloud-download-alt', 'Update', 'Update editor files safely without touching your papers.'],
+                ['fas fa-robot', 'Codex', 'Open AI chat to edit the active file interactively.'],
+                ['fas fa-search', 'Search', 'Find and replace text inside the editor.'],
+                ['fas fa-thumbtack', 'Set Main', 'Pin the current .tex as the main file to compile.'],
+                ['fas fa-play', 'Compile', 'Compile LaTeX into PDF and refresh the preview.'],
+                ['fas fa-globe', 'JP / EN', 'Switch interface language between Japanese and English.']
+            ];
+            body.innerHTML = `<div class="guide-btn-grid">${items.map(([icon, name, desc]) => `
+                <div class="guide-btn-card">
+                    <div class="guide-btn-head"><i class="${icon}"></i> <strong>${name}</strong></div>
+                    <p>${desc}</p>
+                </div>
+            `).join('')}</div>`;
+            return;
+        }
+        body.innerHTML = `
+            <div class="guide-tips-section">
+                <h4><i class="fas fa-keyboard"></i> Keyboard Shortcuts</h4>
+                <ul class="guide-shortcut-list">
+                    <li><kbd>Ctrl</kbd> + <kbd>S</kbd> <span>Save current file</span></li>
+                    <li><kbd>Ctrl</kbd> + <kbd>F</kbd> <span>Open Search & Replace</span></li>
+                    <li><kbd>Ctrl</kbd> + <kbd>B</kbd> <span>Toggle Sidebar</span></li>
+                    <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> <span>Send message in Codex chat</span></li>
+                </ul>
+                <h4><i class="fas fa-lightbulb"></i> Useful Tips</h4>
+                <ul class="guide-tip-list">
+                    <li><strong>Drag & Drop Images:</strong> Drag any image from the left sidebar directly into the editor to insert <code>\\includegraphics</code>.</li>
+                    <li><strong>RSJ Template:</strong> Files using <code>\\documentclass{jrsj}</code> automatically switch to <code>uplatex + dvipdfmx</code>.</li>
+                    <li><strong>Mobile Access:</strong> Access via Tailscale from your phone browser and use "Add to Home Screen" for a full-screen app experience.</li>
+                </ul>
+            </div>
+        `;
+        return;
+    }
+
+    if (currentGuideTab === 'quickstart') {
+        body.innerHTML = `
+            <div class="guide-steps">
+                <div class="guide-step">
+                    <div class="guide-step-num">1</div>
+                    <div>
+                        <h4>.tex ファイルを開く・作成する</h4>
+                        <p>左の<strong>ファイル</strong>一覧から編集したいファイルを選ぶか、<i class="fas fa-file-circle-plus"></i> ボタンで新規作成します。論文は <code>documents/</code> フォルダ内に作るとツール本体と分離して管理できます。</p>
+                    </div>
+                </div>
+                <div class="guide-step">
+                    <div class="guide-step-num">2</div>
+                    <div>
+                        <h4>文章を編集・図表を挿入する</h4>
+                        <p>中央のエディタで文章を書きます。上部のボタンから画像・表・数式・引用をワンクリックで挿入できます。<strong>自動保存</strong>が ON なら入力後に自動で保存されます。</p>
+                    </div>
+                </div>
+                <div class="guide-step">
+                    <div class="guide-step-num">3</div>
+                    <div>
+                        <h4>コンパイルして PDF を確認する</h4>
+                        <p><strong>コンパイル</strong>を押すと右側に PDF が表示されます（<strong>自動コンパイル</strong> ON なら保存時に自動更新）。カーソル行に対応するページへ自動で移動します。</p>
+                    </div>
+                </div>
+                <div class="guide-step">
+                    <div class="guide-step-num">4</div>
+                    <div>
+                        <h4>Git で保存・Codex AI に相談する</h4>
+                        <p><strong>Git</strong> ボタンから GitHub へのコミット・push が GUI で行えます。<strong>Codex</strong> を開くと、編集中のファイルを見ながら AI に推敲や修正を依頼できます。</p>
+                    </div>
+                </div>
+            </div>
+        `;
+        return;
+    }
+
+    if (currentGuideTab === 'buttons') {
+        const items = [
+            ['fas fa-heading', '小節 (+Subsec)', 'カーソル位置に \\subsection{} のひな形を挿入します。'],
+            ['far fa-image', '画像 (Image)', '画像をアップロード、または既存画像を選んで figure 環境を挿入します。'],
+            ['fas fa-columns', '並列画像 (Side)', '複数の画像を横並びで配置するコードを挿入します。'],
+            ['fas fa-quote-right', '引用 (Cite)', '登録済みの文献から選んで \\cite{} を挿入します。'],
+            ['fas fa-table', '表 (Table)', '行数・列数を指定して表（table / tabular）のひな形を作成します。'],
+            ['fas fa-list-ol', 'リスト (List)', '箇条書きや番号付きリストを挿入します。'],
+            ['fas fa-book', '文献追加 (+Ref)', '論文や Web サイトの情報を入力し、.bib や文献欄へ追加します。'],
+            ['fas fa-square-root-variable', '数式 (Eq)', 'equation / align などの数式環境を挿入します。'],
+            ['fas fa-file-export', '改ページ (+Page)', 'カーソル位置に \\newpage を挿入します。'],
+            ['fab fa-git-alt', 'Git', 'documents/ の差分確認・コミット・SSH鍵設定・push / pull を行います。'],
+            ['fas fa-cloud-download-alt', '更新 (Update)', '論文ファイルを上書きせず、エディタ本体だけを最新版へ更新します。'],
+            ['fas fa-robot', 'Codex', 'AI チャットを開き、編集中のファイルに対する修正指示を送ります。'],
+            ['fas fa-search', '検索 (Search)', '開いているファイル内の文字検索・置換パネルを開きます。'],
+            ['fas fa-thumbtack', 'メイン設定 (Set Main)', '複数ファイル構成のとき、コンパイル対象となる親 .tex を固定します。'],
+            ['fas fa-play', 'コンパイル (Compile)', 'LaTeX をコンパイルして PDF プレビューを更新します。'],
+            ['fas fa-globe', '日本語 / EN', '画面上のボタン表記とツールチップを日本語・英語で切り替えます。']
+        ];
+        body.innerHTML = `<div class="guide-btn-grid">${items.map(([icon, name, desc]) => `
+            <div class="guide-btn-card">
+                <div class="guide-btn-head"><i class="${icon}"></i> <strong>${name}</strong></div>
+                <p>${desc}</p>
+            </div>
+        `).join('')}</div>`;
+        return;
+    }
+
+    body.innerHTML = `
+        <div class="guide-tips-section">
+            <h4><i class="fas fa-keyboard"></i> キーボードショートカット</h4>
+            <ul class="guide-shortcut-list">
+                <li><kbd>Ctrl</kbd> + <kbd>S</kbd> <span>現在のファイルを保存</span></li>
+                <li><kbd>Ctrl</kbd> + <kbd>F</kbd> <span>検索・置換パネルを開く</span></li>
+                <li><kbd>Ctrl</kbd> + <kbd>B</kbd> <span>サイドバーを開閉</span></li>
+                <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> <span>Codex チャットを送信</span></li>
+            </ul>
+            <h4><i class="fas fa-lightbulb"></i> 便利な使い方のコツ</h4>
+            <ul class="guide-tip-list">
+                <li><strong>ホバーで機能確認:</strong> 各ボタンにマウスカーソルを合わせると、小さな機能紹介カードが表示されます。</li>
+                <li><strong>画像のドラッグ＆ドロップ:</strong> 左のファイル一覧にある画像をエディタへドラッグすると、そのまま <code>\\includegraphics</code> を挿入できます。</li>
+                <li><strong>RSJ テンプレート自動判定:</strong> <code>\\documentclass{jrsj}</code> を含むファイルは自動で <code>uplatex + dvipdfmx</code> に切り替わります。</li>
+                <li><strong>スマホからの編集:</strong> Tailscale 経由でスマホブラウザから開き「ホーム画面に追加」すると、アプリのように編集・PDF 確認ができます。</li>
+            </ul>
+        </div>
+    `;
 }

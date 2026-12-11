@@ -3,53 +3,62 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Web LaTeX Editor</title>
 
-        <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="LaTeX Editor">
+    <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+    <link rel="apple-touch-icon" href="/static/icon-192.png">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Fira+Code:wght@400;500&display=swap"
         rel="stylesheet">
 
-        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
     <link rel="stylesheet" href="/static/style.css?v=__STATIC_CACHE_BUSTER__">
 
-        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/theme/nord.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/stex/stex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 
 <body>
     <div class="container">
         <div class="sidebar">
-            <button id="sidebar-toggle" class="sidebar-toggle" onclick="toggleSidebar()" title="Toggle Sidebar">
+            <button id="sidebar-toggle" class="sidebar-toggle" onclick="toggleSidebar()" data-tip="sidebarToggle" aria-label="サイドバー切替">
                 <i class="fas fa-bars"></i>
             </button>
             <div class="sidebar-tabs">
-                <button onclick="showSidebarTab('files-tab')" class="tab-btn active" id="files-tab-btn">
-                    <i class="fas fa-files"></i> Files
+                <button onclick="showSidebarTab('files-tab')" class="tab-btn active" id="files-tab-btn" data-tip="tabFiles">
+                    <i class="fas fa-files"></i> <span data-i18n="tabFiles">ファイル</span>
                 </button>
-                <button onclick="showSidebarTab('outline-tab')" class="tab-btn" id="outline-tab-btn">
-                    <i class="fas fa-list-ul"></i> Outline
+                <button onclick="showSidebarTab('outline-tab')" class="tab-btn" id="outline-tab-btn" data-tip="tabOutline">
+                    <i class="fas fa-list-ul"></i> <span data-i18n="tabOutline">目次</span>
                 </button>
             </div>
 
             <div id="files-tab" class="sidebar-tab-content">
-                <h3>Files
+                <h3><span data-i18n="filesHeading">ファイル</span>
                     <span class="file-actions">
-                        <i class="fas fa-file-circle-plus" onclick="createFilePrompt()" title="New File"></i>
-                        <i class="fas fa-folder-plus" onclick="createDirectoryPrompt()" title="New Folder"></i>
-                        <i class="fas fa-upload" onclick="triggerUpload()" title="Upload File"></i>
-                        <i class="fas fa-trash" onclick="deleteSelectedFileSystemItem()" title="Delete Selected File or Folder"></i>
+                        <i class="fas fa-file-circle-plus" onclick="createFilePrompt()" data-tip="newFile"></i>
+                        <i class="fas fa-folder-plus" onclick="createDirectoryPrompt()" data-tip="newFolder"></i>
+                        <i class="fas fa-upload" onclick="triggerUpload()" data-tip="uploadFile"></i>
+                        <i class="fas fa-trash" onclick="deleteSelectedFileSystemItem()" data-tip="deleteItem"></i>
                     </span>
                 </h3>
                 <div style="margin-bottom: 5px; font-size: 11px; color: var(--text-muted); padding: 0 8px;">
-                    <label style="display: flex; align-items: center; gap: 4px;">
+                    <label style="display: flex; align-items: center; gap: 4px;" data-tip="showAllFiles">
                         <input type="checkbox" id="show-hidden-files" onchange="loadFiles()">
-                        Show All
+                        <span data-i18n="showAllFiles">すべて表示</span>
                     </label>
                 </div>
                 <input type="file" id="file-upload" style="display: none;" onchange="uploadFile(this)">
@@ -57,65 +66,120 @@
             </div>
 
             <div id="outline-tab" class="sidebar-tab-content" style="display: none;">
-                <h3>Outline</h3>
+                <h3 data-i18n="outlineHeading">目次</h3>
                 <ul id="outline-list"></ul>
             </div>
         </div>
 
-                <div class="editor-container">
+        <div class="editor-container">
+            <div id="mobile-editor-header" class="mobile-editor-header">
+                <div id="mobile-current-file" class="mobile-current-file" onclick="setMobilePane('files')">
+                    <i class="far fa-file"></i> <span data-i18n="noFileSelected">ファイル未選択</span>
+                </div>
+                <div class="mobile-header-actions">
+                    <button type="button" id="mobile-save-btn" class="mobile-hdr-btn mobile-hdr-save" onclick="saveFile()" aria-label="保存"><i class="far fa-save"></i></button>
+                    <button type="button" id="mobile-compile-btn" class="mobile-hdr-btn mobile-hdr-compile" onclick="compileLatex()" aria-label="コンパイル"><i class="fas fa-play"></i></button>
+                    <button type="button" class="mobile-hdr-btn" onclick="toggleSearchPanel(true)" aria-label="検索"><i class="fas fa-search"></i></button>
+                    <button type="button" class="mobile-hdr-btn mobile-hdr-guide" onclick="showGuideModal()" aria-label="使い方"><i class="fas fa-circle-question"></i></button>
+                    <button type="button" id="mobile-tools-toggle-btn" class="mobile-hdr-btn mobile-hdr-tools" onclick="toggleMobileToolsSheet()" aria-label="ツール"><i class="fas fa-sliders"></i></button>
+                </div>
+            </div>
+
+            <div id="mobile-tools-sheet" class="mobile-tools-sheet" style="display: none;">
+                <div class="mobile-tools-section-title" data-i18n="mobileInsertSection">挿入</div>
+                <div class="mobile-tools-grid">
+                    <button type="button" onclick="closeMobileToolsSheet(); triggerInsertSubsection()"><i class="fas fa-heading"></i> <span data-i18n="btnSubsec">小節</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showImageInsertModal()"><i class="far fa-image"></i> <span data-i18n="btnImage">画像</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); triggerInsertSideBySide()"><i class="fas fa-columns"></i> <span data-i18n="btnSide">並列画像</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showCitationModal()"><i class="fas fa-quote-right"></i> <span data-i18n="btnCite">引用</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showTableModal()"><i class="fas fa-table"></i> <span data-i18n="btnTable">表</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showListModal()"><i class="fas fa-list-ol"></i> <span data-i18n="btnList">リスト</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showRefModal()"><i class="fas fa-book"></i> <span data-i18n="btnRef">文献追加</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showEquationModal()"><i class="fas fa-square-root-variable"></i> <span data-i18n="btnEq">数式</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); insertNewPage()"><i class="fas fa-file-export"></i> <span data-i18n="btnPage">改ページ</span></button>
+                </div>
+                <div class="mobile-tools-section-title" data-i18n="mobileManageSection">管理・設定</div>
+                <div class="mobile-tools-grid mobile-tools-grid-2">
+                    <button type="button" onclick="closeMobileToolsSheet(); showGitConfigModal()"><i class="fab fa-git-alt"></i> <span data-i18n="btnGit">Git</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); showToolUpdateModal()"><i class="fas fa-cloud-download-alt"></i> <span data-i18n="btnUpdate">更新</span></button>
+                    <button type="button" onclick="closeMobileToolsSheet(); setAsMainFile()"><i class="fas fa-thumbtack"></i> <span data-i18n="btnSetMain">メイン設定</span></button>
+                    <button type="button" onclick="toggleUiLanguage()"><i class="fas fa-globe"></i> <span data-i18n="langLabel">日本語</span></button>
+                </div>
+                <div class="mobile-tools-toggles">
+                    <label>
+                        <input type="checkbox" id="mobile-auto-save-check" onchange="syncCheckboxFromMobile('auto-save-check', this.checked)">
+                        <span data-i18n="autoSave">自動保存</span>
+                    </label>
+                    <label>
+                        <input type="checkbox" id="mobile-auto-compile-check" onchange="syncCheckboxFromMobile('auto-compile-check', this.checked)">
+                        <span data-i18n="autoCompile">自動コンパイル</span>
+                    </label>
+                    <label>
+                        <input type="checkbox" id="mobile-compile-main-check" onchange="syncCheckboxFromMobile('compile-main-check', this.checked)">
+                        <span id="mobile-main-file-label">(未設定)</span>
+                    </label>
+                </div>
+            </div>
+
             <div class="toolbar">
-                <div id="current-file" title="No file selected">
-                    <i class="far fa-file"></i> <span>No file selected</span>
+                <div id="current-file" title="ファイル未選択">
+                    <i class="far fa-file"></i> <span data-i18n="noFileSelected">ファイル未選択</span>
                 </div>
 
                 <div class="toolbar-group">
-                    <button onclick="triggerInsertSubsection()" title="Subsection"><i class="fas fa-heading"></i>
-                        +Subsec</button>
-                    <button onclick="showImageInsertModal()" title="Image"><i class="far fa-image"></i> Image</button>
+                    <button onclick="triggerInsertSubsection()" data-tip="subsec"><i class="fas fa-heading"></i>
+                        <span data-i18n="btnSubsec">小節</span></button>
+                    <button onclick="showImageInsertModal()" data-tip="image"><i class="far fa-image"></i> <span data-i18n="btnImage">画像</span></button>
                     <input type="file" id="image-insert" style="display: none;" accept="image/*"
                         onchange="insertImage(this)">
 
-                    <button onclick="triggerInsertSideBySide()" title="Side-by-Side"><i class="fas fa-columns"></i>
-                        Side</button>
+                    <button onclick="triggerInsertSideBySide()" data-tip="sideBySide"><i class="fas fa-columns"></i>
+                        <span data-i18n="btnSide">並列画像</span></button>
                     <input type="file" id="side-by-side-insert" style="display: none;" accept="image/*" multiple
                         onchange="insertSideBySide(this)">
 
-                    <button onclick="showCitationModal()" title="Citations"><i class="fas fa-quote-right"></i>
-                        Cite</button>
-                    <button onclick="showTableModal()" title="Table"><i class="fas fa-table"></i> Table</button>
-                    <button onclick="showListModal()" title="List"><i class="fas fa-list-ol"></i> List</button>
-                    <button onclick="showRefModal()" title="Add Reference"><i class="fas fa-book"></i> +Ref</button>
-                    <button onclick="showEquationModal()" title="Equation"><i class="fas fa-square-root-variable"></i>
-                        Eq</button>
-                    <button onclick="insertNewPage()" title="New Page"><i class="fas fa-file-export"></i> +Page</button>
-                    <button onclick="showGitConfigModal()" title="Git Config"><i class="fab fa-git-alt"></i> Git</button>
-                    <button onclick="showToolUpdateModal()" title="Update Check"><i class="fas fa-cloud-download-alt"></i> Update</button>
-                    <button onclick="showCodexPanel()" id="codex-toggle-btn" title="Codex Chat"><i class="fas fa-robot"></i> Codex</button>
+                    <button onclick="showCitationModal()" data-tip="cite"><i class="fas fa-quote-right"></i>
+                        <span data-i18n="btnCite">引用</span></button>
+                    <button onclick="showTableModal()" data-tip="table"><i class="fas fa-table"></i> <span data-i18n="btnTable">表</span></button>
+                    <button onclick="showListModal()" data-tip="list"><i class="fas fa-list-ol"></i> <span data-i18n="btnList">リスト</span></button>
+                    <button onclick="showRefModal()" data-tip="addRef"><i class="fas fa-book"></i> <span data-i18n="btnRef">文献追加</span></button>
+                    <button onclick="showEquationModal()" data-tip="equation"><i class="fas fa-square-root-variable"></i>
+                        <span data-i18n="btnEq">数式</span></button>
+                    <button onclick="insertNewPage()" data-tip="newPage"><i class="fas fa-file-export"></i> <span data-i18n="btnPage">改ページ</span></button>
+                    <button onclick="showGitConfigModal()" data-tip="git"><i class="fab fa-git-alt"></i> <span data-i18n="btnGit">Git</span></button>
+                    <button onclick="showToolUpdateModal()" data-tip="update"><i class="fas fa-cloud-download-alt"></i> <span data-i18n="btnUpdate">更新</span></button>
+                    <button onclick="showCodexPanel()" id="codex-toggle-btn" data-tip="codex"><i class="fas fa-robot"></i> <span data-i18n="btnCodex">Codex</span></button>
                 </div>
 
                 <div class="toolbar-group">
-                    <button onclick="toggleSearchPanel(true)" title="Search and Replace"><i class="fas fa-search"></i>
-                        Search</button>
+                    <button onclick="toggleSearchPanel(true)" data-tip="search"><i class="fas fa-search"></i>
+                        <span data-i18n="btnSearch">検索</span></button>
+                    <button onclick="showGuideModal()" id="info-guide-btn" class="info-guide-btn" data-tip="guide" aria-label="使い方ガイド">
+                        <i class="fas fa-circle-question"></i> <span data-i18n="btnGuide">使い方</span>
+                    </button>
+                    <button onclick="toggleUiLanguage()" id="lang-toggle-btn" class="lang-toggle-btn" data-tip="langToggle" aria-label="言語切替">
+                        <i class="fas fa-globe"></i> <span id="lang-toggle-label">日本語</span>
+                    </button>
                     <div class="compile-controls">
-                        <button onclick="saveFile()" id="save-btn"><i class="far fa-save"></i> Save</button>
+                        <button onclick="saveFile()" id="save-btn" data-tip="save"><i class="far fa-save"></i> 保存</button>
 
-                        <label title="Auto Save">
+                        <label data-tip="autoSave">
                             <input type="checkbox" id="auto-save-check" checked>
                             <i class="fas fa-sync-alt" style="font-size: 10px;"></i>
-                            <span>Auto Save</span>
+                            <span data-i18n="autoSave">自動保存</span>
                         </label>
-                        <label title="Auto Compile">
+                        <label data-tip="autoCompile">
                             <input type="checkbox" id="auto-compile-check" checked>
                             <i class="fas fa-magic" style="font-size: 10px;"></i>
-                            <span>Auto Compile</span>
+                            <span data-i18n="autoCompile">自動コンパイル</span>
                         </label>
-                        <button onclick="setAsMainFile()" id="set-main-btn" title="Set as Main File"><i
-                                class="fas fa-thumbtack"></i> Set Main</button>
-                        <label title="Compile Main File">
+                        <button onclick="setAsMainFile()" id="set-main-btn" data-tip="setMain"><i
+                                class="fas fa-thumbtack"></i> <span data-i18n="btnSetMain">メイン設定</span></button>
+                        <label data-tip="compileMain">
                             <input type="checkbox" id="compile-main-check" checked>
-                            <span id="main-file-label">(None)</span>
+                            <span id="main-file-label">(未設定)</span>
                         </label>
-                        <button onclick="compileLatex()" id="compile-btn"><i class="fas fa-play"></i> Compile</button>
+                        <button onclick="compileLatex()" id="compile-btn" data-tip="compile"><i class="fas fa-play"></i> コンパイル</button>
                     </div>
                 </div>
             </div>
@@ -123,24 +187,50 @@
             <div id="open-tabs" class="open-tabs"></div>
 
             <div id="search-panel" class="search-panel" style="display: none;">
-                <input id="search-input" type="text" placeholder="Search" oninput="runSearch()">
-                <input id="replace-input" type="text" placeholder="Replace">
+                <input id="search-input" type="text" data-i18n-placeholder="searchPlaceholder" placeholder="検索" oninput="runSearch()">
+                <input id="replace-input" type="text" data-i18n-placeholder="replacePlaceholder" placeholder="置換">
                 <span id="search-status">0/0</span>
-                <button onclick="findPrevious()">Prev</button>
-                <button onclick="findNext()">Next</button>
-                <button onclick="replaceCurrent()">Replace</button>
-                <button onclick="replaceAll()">All</button>
-                <button onclick="toggleSearchPanel(false)">Close</button>
+                <button onclick="findPrevious()" data-i18n="btnPrev">前へ</button>
+                <button onclick="findNext()" data-i18n="btnNext">次へ</button>
+                <button onclick="replaceCurrent()" data-i18n="btnReplace">置換</button>
+                <button onclick="replaceAll()" data-i18n="btnReplaceAll">すべて</button>
+                <button onclick="toggleSearchPanel(false)" data-i18n="btnClose">閉じる</button>
             </div>
 
             <textarea id="code-editor"></textarea>
 
+            <div id="mobile-latex-bar" class="mobile-latex-bar" aria-label="LaTeX Quick Input">
+                <div class="mobile-latex-row mobile-latex-row-primary">
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\')">\</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('{}', 1)">{}</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('$$', 1)">$$</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('_')">_</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('^')">^</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('%')">%</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\\\\n')">\\</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="mobileEditorUndo()" aria-label="Undo"><i class="fas fa-undo"></i></button>
+                    <button type="button" id="mobile-latex-more-btn" class="mobile-key-more" onmousedown="event.preventDefault()" onclick="toggleMobileLatexMore()" aria-label="More keys"><i class="fas fa-chevron-up"></i></button>
+                </div>
+                <div id="mobile-latex-row-extra" class="mobile-latex-row-extra" style="display: none;">
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('&amp;')">&amp;</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('[]', 1)">[]</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('()', 1)">()</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('~')">~</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="insertLatexQuick('  ')">Tab</button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="mobileEditorRedo()" aria-label="Redo"><i class="fas fa-redo"></i></button>
+                    <button type="button" class="mobile-key-wide" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\frac{}{}', 3)">\frac</button>
+                    <button type="button" class="mobile-key-wide" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\ref{}', 1)">\ref</button>
+                    <button type="button" class="mobile-key-wide" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\cite{}', 1)">\cite</button>
+                    <button type="button" class="mobile-key-wide" onmousedown="event.preventDefault()" onclick="insertLatexQuick('\\textbf{}', 1)">\textbf</button>
+                </div>
+            </div>
+
             <div id="log-container">
                 <div class="log-toolbar">
-                    <span>Build Logs</span>
+                    <span data-i18n="buildLogs">ビルドログ</span>
                     <div>
-                        <button onclick="copyLogs()" title="Copy Logs"><i class="far fa-copy"></i></button>
-                        <button onclick="toggleLogs()"><i class="fas fa-times"></i></button>
+                        <button onclick="copyLogs()" data-tip="copyLogs"><i class="far fa-copy"></i></button>
+                        <button onclick="toggleLogs()" data-tip="closeLogs"><i class="fas fa-times"></i></button>
                     </div>
                 </div>
                 <div id="troubleshooting-guide" style="display: none; background: rgba(231, 76, 60, 0.1); border-left: 4px solid var(--error); padding: 12px; margin: 10px; font-size: 13px; color: var(--text-main); line-height: 1.5; border-radius: 4px;">
@@ -160,15 +250,35 @@
 
                 <div class="preview-container">
             <div class="preview-mode-tabs">
-                <button id="preview-mode-pdf-btn" class="preview-mode-btn active" onclick="showPreviewPanel()" title="Preview">
-                    <i class="far fa-file-pdf"></i> Preview
+                <button id="preview-mode-pdf-btn" class="preview-mode-btn active" onclick="showPreviewPanel()" data-tip="previewTab">
+                    <i class="far fa-file-pdf"></i> <span data-i18n="tabPreview">プレビュー</span>
                 </button>
-                <button id="preview-mode-codex-btn" class="preview-mode-btn" onclick="showCodexPanel()" title="Codex Chat">
-                    <i class="fas fa-robot"></i> Codex
+                <button id="preview-mode-codex-btn" class="preview-mode-btn" onclick="showCodexPanel()" data-tip="codexTab">
+                    <i class="fas fa-robot"></i> <span data-i18n="tabCodex">Codex</span>
                 </button>
             </div>
             <div id="preview-panel" class="preview-panel active">
             <iframe id="pdf-preview" src=""></iframe>
+            <div id="mobile-pdf-viewer" class="mobile-pdf-viewer">
+                <div class="mobile-pdf-toolbar">
+                    <div class="mobile-pdf-zoom-controls">
+                        <button type="button" onclick="adjustMobilePdfZoom(-0.2)" aria-label="Zoom Out"><i class="fas fa-minus"></i></button>
+                        <span id="mobile-pdf-zoom-label">Fit</span>
+                        <button type="button" onclick="adjustMobilePdfZoom(0.2)" aria-label="Zoom In"><i class="fas fa-plus"></i></button>
+                        <button type="button" onclick="resetMobilePdfZoom()" aria-label="Fit Width">Fit</button>
+                    </div>
+                    <span id="mobile-pdf-page-info" class="mobile-pdf-page-info">-</span>
+                    <div class="mobile-pdf-actions">
+                        <button type="button" onclick="compileLatex()" aria-label="Compile"><i class="fas fa-play"></i></button>
+                        <a id="mobile-pdf-open-link" href="#" target="_blank" rel="noopener" aria-label="Open in New Tab"><i class="fas fa-external-link-alt"></i></a>
+                    </div>
+                </div>
+                <div id="mobile-pdf-scroll" class="mobile-pdf-scroll">
+                    <div id="mobile-pdf-empty" class="mobile-pdf-empty">コンパイルするとここにPDFが表示されます</div>
+                    <div id="mobile-pdf-pages" class="mobile-pdf-pages"></div>
+                    <img id="mobile-image-preview" class="mobile-image-preview" alt="Image preview" style="display: none;">
+                </div>
+            </div>
             <div id="markdown-preview" class="markdown-preview" style="display: none;"></div>
             </div>
             <div id="codex-panel" class="codex-panel">
@@ -555,12 +665,56 @@
         }
     </style>
 
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile Navigation">
+        <button type="button" class="mobile-nav-btn" data-mobile-pane="files" onclick="setMobilePane('files')">
+            <i class="fas fa-folder-open"></i>
+            <span data-i18n="mobileFiles">ファイル</span>
+        </button>
+        <button type="button" class="mobile-nav-btn active" data-mobile-pane="editor" onclick="setMobilePane('editor')">
+            <i class="fas fa-code"></i>
+            <span data-i18n="mobileEditor">編集</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mobile-pane="pdf" onclick="setMobilePane('pdf')">
+            <i class="far fa-file-pdf"></i>
+            <span data-i18n="mobilePdf">PDF</span>
+            <span id="mobile-pdf-badge" class="mobile-nav-badge" style="display: none;"></span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mobile-pane="codex" onclick="setMobilePane('codex')">
+            <i class="fas fa-robot"></i>
+            <span data-i18n="mobileCodex">Codex</span>
+        </button>
+    </nav>
+
+    <div id="guide-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+        <div class="modal-content guide-modal-content">
+            <div class="modal-header">
+                <h2 id="guide-modal-title"><i class="fas fa-circle-question"></i> <span data-i18n="guideModalTitle">使い方ガイド・チュートリアル</span></h2>
+                <span class="close" onclick="closeModal('guide-modal')">&times;</span>
+            </div>
+            <div class="guide-tabs">
+                <button type="button" class="guide-tab-btn active" data-guide-tab="quickstart" onclick="switchGuideTab('quickstart')" data-i18n="guideTabStart">基本の使い方</button>
+                <button type="button" class="guide-tab-btn" data-guide-tab="buttons" onclick="switchGuideTab('buttons')" data-i18n="guideTabButtons">ボタン機能一覧</button>
+                <button type="button" class="guide-tab-btn" data-guide-tab="tips" onclick="switchGuideTab('tips')" data-i18n="guideTabTips">便利機能・ショートカット</button>
+            </div>
+            <div id="guide-body" class="guide-body"></div>
+            <div class="guide-footer">
+                <button type="button" class="secondary-btn" onclick="toggleUiLanguage()" data-i18n="guideSwitchLang">English に切り替え</button>
+                <button type="button" class="primary-btn" onclick="closeModal('guide-modal')" data-i18n="btnClose">閉じる</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="feature-tooltip" class="feature-tooltip" role="tooltip" aria-hidden="true">
+        <div id="feature-tooltip-title" class="feature-tooltip-title"></div>
+        <div id="feature-tooltip-desc" class="feature-tooltip-desc"></div>
+    </div>
+
     <div id="file-context-menu" class="context-menu">
-        <button onclick="createFileInContext()"><i class="fas fa-file-circle-plus"></i> New File</button>
-        <button onclick="createDirectoryInContext()"><i class="fas fa-folder-plus"></i> New Folder</button>
-        <button onclick="triggerUpload(contextDirectory)"><i class="fas fa-upload"></i> Upload</button>
-        <button onclick="renameCurrentFile()" data-needs-file><i class="fas fa-pen"></i> Rename</button>
-        <button onclick="deleteContextTarget()" data-needs-target><i class="fas fa-trash"></i> Delete</button>
+        <button onclick="createFileInContext()"><i class="fas fa-file-circle-plus"></i> <span data-i18n="ctxNewFile">新規ファイル</span></button>
+        <button onclick="createDirectoryInContext()"><i class="fas fa-folder-plus"></i> <span data-i18n="ctxNewFolder">新規フォルダ</span></button>
+        <button onclick="triggerUpload(contextDirectory)"><i class="fas fa-upload"></i> <span data-i18n="ctxUpload">アップロード</span></button>
+        <button onclick="renameCurrentFile()" data-needs-file><i class="fas fa-pen"></i> <span data-i18n="ctxRename">名前変更</span></button>
+        <button onclick="deleteContextTarget()" data-needs-target><i class="fas fa-trash"></i> <span data-i18n="ctxDelete">削除</span></button>
     </div>
 
     <script src="/static/script.js?v=__STATIC_CACHE_BUSTER__"></script>

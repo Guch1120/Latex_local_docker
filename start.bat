@@ -111,16 +111,52 @@ if errorlevel 1 (
 )
 echo.
 
-REM ---------- [4/4] ブラウザを開く ----------
-echo [4/4] ブラウザを開いています...
-timeout /t 2 >nul
-start "" "http://localhost:8001"
+REM ---------- [4/4] アプリ画面を開く ----------
+echo [4/4] サーバーの準備を待ってアプリ画面を開いています...
+set /a wait_web=0
+:waitweb
+curl -sf http://localhost:8001/ >nul 2>&1
+if not errorlevel 1 goto openapp
+set /a wait_web+=1
+if !wait_web! geq 15 goto openapp
+timeout /t 1 >nul
+goto waitweb
+
+:openapp
+set "APP_OPENED=0"
+if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" (
+    start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=http://localhost:8001
+    set "APP_OPENED=1"
+) else if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" (
+    start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=http://localhost:8001
+    set "APP_OPENED=1"
+) else if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
+    start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" --app=http://localhost:8001
+    set "APP_OPENED=1"
+) else if exist "%LocalAppData%\Google\Chrome\Application\chrome.exe" (
+    start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" --app=http://localhost:8001
+    set "APP_OPENED=1"
+)
+if "!APP_OPENED!"=="0" (
+    start "" "http://localhost:8001"
+)
+
+set "TS_IP="
+where tailscale >nul 2>&1
+if not errorlevel 1 (
+    for /f "delims=" %%i in ('tailscale ip -4 2^>nul') do (
+        if not defined TS_IP set "TS_IP=%%i"
+    )
+)
 
 echo.
 echo ============================================
 echo    起動が完了しました！
-echo    ブラウザで http://localhost:8001 を開いています。
-echo    （開かない場合は手動でこのURLにアクセスしてください）
+echo    PC用URL: http://localhost:8001
+if defined TS_IP (
+    echo    スマホ用URL (Tailscale): http://!TS_IP!:8001
+)
+echo    （開かない場合はブラウザで上記URLにアクセスしてください）
 echo.
 echo    終了するときは stop.bat をダブルクリックしてください。
 echo ============================================

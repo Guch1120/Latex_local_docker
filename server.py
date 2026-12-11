@@ -67,6 +67,20 @@ def read_root():
         html = f.read().replace("__STATIC_CACHE_BUSTER__", STATIC_CACHE_BUSTER)
     return HTMLResponse(html)
 
+
+@app.get("/manifest.json")
+def read_manifest():
+    return FileResponse("static/manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def read_service_worker():
+    return FileResponse(
+        "static/sw.js",
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/"},
+    )
+
 @app.get("/api/files")
 def list_files():
     """List all files in the current directory (recursively), filtering out system files."""

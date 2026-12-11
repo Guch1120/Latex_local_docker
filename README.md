@@ -76,10 +76,52 @@ docker compose up -d --build
     4. ブラウザで `http://localhost:8001` を自動で開く
 *   **停止**: `stop.bat` をダブルクリック
     *   コンテナを停止します（`docker compose down` 相当）
+*   **デスクトップにアプリアイコンを作成（任意）**: `create_shortcut.bat` をダブルクリック
+    *   デスクトップに「Web LaTeX Editor」と「Web LaTeX Editor (停止)」のショートカットを作成します。Edge / Chrome がある環境ではアドレスバーのないアプリ風ウィンドウで起動します。
 
 > **更新の仕組み**: 起動時に配布元 `https://github.com/Guch1120/Latex_local_docker.git` から `server.py` や `static/` などツール本体だけを取得して上書きします（あなたの origin が別リポジトリ＝zemi等でも影響しません）。`main.tex` / `test.tex` などの同梱サンプルは上書き対象なので、論文は別名ファイルを作成して執筆してください。起動スクリプト自身（`start.bat`）に更新がある場合は `start.bat.new` として取得し、次回起動時に自動適用されます。
 
 > いずれもウィンドウに進捗が日本語で表示されます。エラー時はメッセージを確認してください。
+
+## スマホからのアクセス・編集（Tailscale + PWA）
+
+自宅や研究室の PC で Docker コンテナを起動したままにしておけば、移動中でもスマホのブラウザから PC と同じ GUI で TeX 編集・コンパイル・PDF 確認・Codex チャットができます。
+専用の TeX アプリをインストールする必要はありません。
+
+### 1. ホスト PC 側の準備（初回のみ）
+
+1. [Tailscale](https://tailscale.com/download) を PC（Linux / Windows）にインストールし、Google / GitHub / Apple などのアカウントでログインします。
+2. 通常通りコンテナを起動します（`docker compose up -d --build` または Windows なら `start.bat`）。
+3. **おすすめ（HTTPS 公開 / PWA 対応）**: PC のターミナルで以下を 1 回だけ実行すると、Tailscale の自分専用 HTTPS URL が発行されます。
+   ```bash
+   # Linux の場合（権限が必要なため sudo を付ける）
+   sudo tailscale serve --bg 8001
+   ```
+   > Linux で今後 `sudo` なしで `tailscale` コマンドを使いたい場合は、一度だけ `sudo tailscale set --operator=$USER` を実行してください。Windows の場合は `sudo` 不要で `tailscale serve --bg 8001` を実行します。
+   実行後に表示される `https://<マシン名>.<tailnet名>.ts.net` がスマホ用 URL です。
+   > `tailscale serve` を使わない場合でも、`tailscale ip -4` で確認できる IP を使って `http://<Tailscale IP>:8001` でアクセスできます（ただし PWA の「ホーム画面に追加」やクリップボード機能は HTTPS の方が安定します）。
+4. 外出中にアクセスするため、ホスト PC の電源を入れたままにし、スリープしない設定にしておきます。
+
+### 2. スマホ側の準備（初回のみ）
+
+1. App Store（iPhone）または Google Play（Android）から **「Tailscale」公式アプリ** をインストールします。
+2. Tailscale アプリを開き、**PC と同じアカウント**でログインして接続スイッチを **ON** にします。
+3. スマホのブラウザ（iPhone は Safari、Android は Chrome）で PC 側で確認した URL を開きます。
+
+### 3. アプリのように使う（ホーム画面に追加 / PWA）
+
+*   **iPhone（Safari）**: URL を開いた状態で下部の「共有ボタン（□↑）」→「ホーム画面に追加」をタップ。
+*   **Android（Chrome）**: URL を開いた状態で右上の「⋮」→「ホーム画面に追加（またはアプリをインストール）」をタップ。
+
+次回からはホーム画面のアイコンをタップするだけで、アドレスバーのない全画面アプリとして起動できます（利用時は Tailscale の接続が ON になっていることを確認してください）。
+
+### スマホ向け UI の機能
+
+*   **下部タブバー**: `ファイル` / `編集` / `PDF` / `Codex` をワンタップで切り替え
+*   **横スクロール不要のヘッダー＆ツールパネル**: 上部は保存・コンパイル・検索・使い方・ツールに集約し、ツールボタンから全挿入・管理機能をグリッドで操作可能
+*   **画面幅フィット LaTeX 補助入力バー**: よく使う記号を横スクロールなしで1行に収め、展開ボタンで追加記号・スニペットを表示
+*   **モバイル PDF ビューア（PDF.js）**: iPhone / Android でも全ページを縦スクロール・ズーム表示可能
+*   **ファイル操作メニュー**: 各ファイル・フォルダ右端の `⋮` ボタンから新規作成・リネーム・削除・アップロードを実行可能
 
 ## 使い方
 

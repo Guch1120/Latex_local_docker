@@ -3,6 +3,7 @@ name: latex_local_editor
 services:
   latex:
     build: .
+    restart: unless-stopped
     volumes:
       - .:/workdir
       - latex_git_ssh:/root/.ssh
