@@ -567,6 +567,15 @@
                     <button class="secondary-btn" onclick="checkToolUpdate()">アップデートチェック</button>
                     <button id="tool-update-apply-btn" class="primary-btn" onclick="applyToolUpdate()" style="display: none;">アップデートを適用</button>
                 </div>
+                <div class="update-tailscale-callout">
+                    <div class="update-tailscale-callout-text">
+                        <strong><i class="fas fa-mobile-screen-button"></i> スマホからも編集・コンパイルできます（Tailscale）</strong>
+                        <span>PC を起動したままにすれば、外出先でもスマホから同じ画面で作業できます。</span>
+                    </div>
+                    <button type="button" class="secondary-btn update-tailscale-btn" onclick="openMobileGuideFromUpdate()">
+                        <i class="fas fa-arrow-right"></i> 接続手順を見る
+                    </button>
+                </div>
                 <div id="tool-update-log-container" class="git-log-container" style="display: none;">
                     <div class="git-log-header">
                         <strong>アップデートログ</strong>
@@ -692,9 +701,10 @@
                 <span class="close" onclick="closeModal('guide-modal')">&times;</span>
             </div>
             <div class="guide-tabs">
-                <button type="button" class="guide-tab-btn active" data-guide-tab="quickstart" onclick="switchGuideTab('quickstart')" data-i18n="guideTabStart">基本の使い方</button>
-                <button type="button" class="guide-tab-btn" data-guide-tab="buttons" onclick="switchGuideTab('buttons')" data-i18n="guideTabButtons">ボタン機能一覧</button>
-                <button type="button" class="guide-tab-btn" data-guide-tab="tips" onclick="switchGuideTab('tips')" data-i18n="guideTabTips">便利機能・ショートカット</button>
+                <button type="button" class="guide-tab-btn active" data-guide-tab="quickstart" onclick="switchGuideTab('quickstart')" data-i18n="guideTabStart">基本の流れ</button>
+                <button type="button" class="guide-tab-btn" data-guide-tab="buttons" onclick="switchGuideTab('buttons')" data-i18n="guideTabButtons">ボタン一覧</button>
+                <button type="button" class="guide-tab-btn" data-guide-tab="tailscale" onclick="switchGuideTab('tailscale')" data-i18n="guideTabMobile">📱 スマホ接続</button>
+                <button type="button" class="guide-tab-btn" data-guide-tab="tips" onclick="switchGuideTab('tips')" data-i18n="guideTabTips">ショートカット</button>
             </div>
             <div id="guide-body" class="guide-body"></div>
             <div class="guide-footer">

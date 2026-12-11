@@ -2823,7 +2823,7 @@ async function applyToolUpdate() {
         const data = await readResponseData(res);
         if (!res.ok) throw new Error(data.detail || 'アップデートを適用できませんでした。');
         document.getElementById('tool-update-status').textContent =
-            'アップデートを適用しました。start.batから再起動してください。';
+            'アップデートを適用しました。start.bat（または docker compose restart）で再起動してください。スマホ接続を使う場合は下の「接続手順を見る」から設定できます。';
         document.getElementById('tool-update-apply-btn').style.display = 'none';
         showToolUpdateLog(data.log || 'アップデートが完了しました。');
     } catch (e) {
@@ -3374,10 +3374,11 @@ const UI_STRINGS = {
         ctxRename: '名前変更',
         ctxDelete: '削除',
         langLabel: '日本語',
-        guideModalTitle: '使い方ガイド・チュートリアル',
-        guideTabStart: '基本の使い方',
-        guideTabButtons: 'ボタン機能一覧',
-        guideTabTips: '便利機能・ショートカット',
+        guideModalTitle: '使い方ガイド',
+        guideTabStart: '基本の流れ',
+        guideTabButtons: 'ボタン一覧',
+        guideTabMobile: 'スマホ接続',
+        guideTabTips: 'ショートカット',
         guideSwitchLang: 'English に切り替え'
     },
     en: {
@@ -3435,10 +3436,11 @@ const UI_STRINGS = {
         ctxRename: 'Rename',
         ctxDelete: 'Delete',
         langLabel: 'EN',
-        guideModalTitle: 'User Guide & Tutorial',
+        guideModalTitle: 'User Guide',
         guideTabStart: 'Quick Start',
-        guideTabButtons: 'Button Reference',
-        guideTabTips: 'Tips & Shortcuts',
+        guideTabButtons: 'Buttons',
+        guideTabMobile: 'Mobile (Tailscale)',
+        guideTabTips: 'Shortcuts',
         guideSwitchLang: '日本語に切り替え'
     }
 };
@@ -3663,6 +3665,26 @@ function switchGuideTab(tabName) {
     renderGuideContent();
 }
 
+function openMobileGuideFromUpdate() {
+    closeModal('tool-update-modal');
+    showGuideModal('tailscale');
+}
+
+async function copyGuideCommand(btn, command) {
+    try {
+        await navigator.clipboard.writeText(command);
+        const orig = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-check"></i>';
+        btn.classList.add('copied');
+        setTimeout(() => {
+            btn.innerHTML = orig;
+            btn.classList.remove('copied');
+        }, 1200);
+    } catch (e) {
+        prompt('Copy command:', command);
+    }
+}
+
 function renderGuideContent() {
     const body = document.getElementById('guide-body');
     if (!body) return;
@@ -3670,165 +3692,250 @@ function renderGuideContent() {
     if (currentUiLang === 'en') {
         if (currentGuideTab === 'quickstart') {
             body.innerHTML = `
-                <div class="guide-steps">
-                    <div class="guide-step">
-                        <div class="guide-step-num">1</div>
-                        <div>
-                            <h4>Create or Open a .tex File</h4>
-                            <p>Select a file from the left <strong>Files</strong> sidebar, or click the <i class="fas fa-file-circle-plus"></i> icon to create a new file. Keeping your papers under <code>documents/</code> keeps them separated from the editor files.</p>
-                        </div>
+                <div class="guide-flow-grid">
+                    <div class="guide-flow-card">
+                        <div class="guide-flow-top"><span class="guide-step-num">1</span><i class="far fa-folder-open"></i></div>
+                        <h4>Open / Create</h4>
+                        <p>Pick a <code>.tex</code> file on the left, or create one under <code>documents/</code>.</p>
                     </div>
-                    <div class="guide-step">
-                        <div class="guide-step-num">2</div>
-                        <div>
-                            <h4>Write & Insert Elements</h4>
-                            <p>Edit LaTeX in the center editor. Use toolbar buttons to insert figures, tables, equations, lists, and citations. With <strong>Auto Save</strong> ON, changes are saved automatically.</p>
-                        </div>
+                    <div class="guide-flow-card">
+                        <div class="guide-flow-top"><span class="guide-step-num">2</span><i class="fas fa-pen"></i></div>
+                        <h4>Edit</h4>
+                        <p>Write LaTeX in the center. <strong>Auto Save</strong> saves automatically.</p>
                     </div>
-                    <div class="guide-step">
-                        <div class="guide-step-num">3</div>
-                        <div>
-                            <h4>Compile & Preview PDF</h4>
-                            <p>Click <strong>Compile</strong> (or enable <strong>Auto Compile</strong>) to build the PDF on the right. Preview jumps automatically to the page corresponding to your cursor line.</p>
-                        </div>
+                    <div class="guide-flow-card">
+                        <div class="guide-flow-top"><span class="guide-step-num">3</span><i class="fas fa-play"></i></div>
+                        <h4>Compile</h4>
+                        <p>Click <strong>Compile</strong> to preview PDF at your cursor page.</p>
                     </div>
-                    <div class="guide-step">
-                        <div class="guide-step-num">4</div>
-                        <div>
-                            <h4>Back Up with Git / Ask Codex AI</h4>
-                            <p>Use <strong>Git</strong> to commit and push <code>documents/</code> to your private GitHub repo, or open <strong>Codex</strong> to ask AI to edit or proofread your text.</p>
-                        </div>
+                    <div class="guide-flow-card">
+                        <div class="guide-flow-top"><span class="guide-step-num">4</span><i class="fab fa-git-alt"></i></div>
+                        <h4>Git / Codex AI</h4>
+                        <p>Push via <strong>Git</strong>, or ask <strong>Codex</strong> AI to polish text.</p>
                     </div>
                 </div>
+                <div class="guide-mini-note"><i class="fas fa-circle-info"></i> Hover any button to see a quick tooltip.</div>
             `;
             return;
         }
         if (currentGuideTab === 'buttons') {
-            const items = [
-                ['fas fa-heading', '+Subsec', 'Insert a \\subsection{} block.'],
-                ['far fa-image', 'Image', 'Upload or select an existing image and insert a figure.'],
-                ['fas fa-columns', 'Side', 'Insert multiple images side by side.'],
-                ['fas fa-quote-right', 'Cite', 'Select a reference and insert \\cite{}.'],
-                ['fas fa-table', 'Table', 'Create a LaTeX table template by rows/columns.'],
-                ['fas fa-list-ol', 'List', 'Insert bulleted or numbered lists.'],
-                ['fas fa-book', '+Ref', 'Add a new reference to .bib or thebibliography.'],
-                ['fas fa-square-root-variable', 'Eq', 'Insert an equation environment.'],
-                ['fas fa-file-export', '+Page', 'Insert \\newpage at the cursor.'],
-                ['fab fa-git-alt', 'Git', 'Manage Git diffs, commits, SSH keys, and push/pull.'],
-                ['fas fa-cloud-download-alt', 'Update', 'Update editor files safely without touching your papers.'],
-                ['fas fa-robot', 'Codex', 'Open AI chat to edit the active file interactively.'],
-                ['fas fa-search', 'Search', 'Find and replace text inside the editor.'],
-                ['fas fa-thumbtack', 'Set Main', 'Pin the current .tex as the main file to compile.'],
-                ['fas fa-play', 'Compile', 'Compile LaTeX into PDF and refresh the preview.'],
-                ['fas fa-globe', 'JP / EN', 'Switch interface language between Japanese and English.']
+            const groups = [
+                ['Insert', [
+                    ['fas fa-heading', '+Subsec', 'Add \\subsection{}'],
+                    ['far fa-image', 'Image', 'Insert figure'],
+                    ['fas fa-columns', 'Side', 'Side-by-side images'],
+                    ['fas fa-quote-right', 'Cite', 'Insert \\cite{}'],
+                    ['fas fa-table', 'Table', 'Insert table'],
+                    ['fas fa-list-ol', 'List', 'Bulleted / numbered'],
+                    ['fas fa-book', '+Ref', 'Add reference'],
+                    ['fas fa-square-root-variable', 'Eq', 'Insert equation'],
+                    ['fas fa-file-export', '+Page', 'Insert \\newpage']
+                ]],
+                ['Build & Find', [
+                    ['far fa-save', 'Save', 'Save file (Ctrl+S)'],
+                    ['fas fa-play', 'Compile', 'Build & preview PDF'],
+                    ['fas fa-thumbtack', 'Set Main', 'Pin main .tex'],
+                    ['fas fa-search', 'Search', 'Find & replace']
+                ]],
+                ['Tools & AI', [
+                    ['fab fa-git-alt', 'Git', 'Diff / commit / push'],
+                    ['fas fa-robot', 'Codex', 'AI edit chat'],
+                    ['fas fa-cloud-download-alt', 'Update', 'Update editor'],
+                    ['fas fa-globe', 'EN / JP', 'Switch language']
+                ]]
             ];
-            body.innerHTML = `<div class="guide-btn-grid">${items.map(([icon, name, desc]) => `
-                <div class="guide-btn-card">
-                    <div class="guide-btn-head"><i class="${icon}"></i> <strong>${name}</strong></div>
-                    <p>${desc}</p>
+            body.innerHTML = groups.map(([title, items]) => `
+                <div class="guide-cat-title">${title}</div>
+                <div class="guide-compact-grid">${items.map(([icon, name, desc]) => `
+                    <div class="guide-compact-card">
+                        <i class="${icon}"></i>
+                        <div><strong>${name}</strong><span>${desc}</span></div>
+                    </div>
+                `).join('')}</div>
+            `).join('');
+            return;
+        }
+        if (currentGuideTab === 'tailscale') {
+            body.innerHTML = `
+                <div class="guide-ts-steps">
+                    <div class="guide-ts-step">
+                        <span class="guide-step-num">1</span>
+                        <div class="guide-ts-content">
+                            <h4>Install & Login Tailscale on PC</h4>
+                            <p>Install <a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> on the PC running Docker, then sign in and run once:</p>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">Linux</span>
+                                <code>sudo tailscale serve --bg 8001</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                            </div>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">Win</span>
+                                <code>tailscale serve --bg 8001</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="guide-ts-step">
+                        <span class="guide-step-num">2</span>
+                        <div class="guide-ts-content">
+                            <h4>Turn ON Tailscale on Your Phone</h4>
+                            <p>Install the official <strong>Tailscale</strong> app (iOS / Android), sign in with the <strong>same account</strong>, and turn it ON.</p>
+                        </div>
+                    </div>
+                    <div class="guide-ts-step">
+                        <span class="guide-step-num">3</span>
+                        <div class="guide-ts-content">
+                            <h4>Open URL & Add to Home Screen</h4>
+                            <p>Open the printed <code>https://&lt;pc&gt;.&lt;tailnet&gt;.ts.net</code> in Safari/Chrome → <strong>Add to Home Screen</strong> for full-screen app mode.</p>
+                        </div>
+                    </div>
                 </div>
-            `).join('')}</div>`;
+                <div class="guide-mini-note"><i class="fas fa-lock"></i> Private to your Tailscale account. URL stays fixed even after PC/Docker restarts (keep PC awake while away).</div>
+            `;
             return;
         }
         body.innerHTML = `
             <div class="guide-tips-section">
-                <h4><i class="fas fa-keyboard"></i> Keyboard Shortcuts</h4>
-                <ul class="guide-shortcut-list">
-                    <li><kbd>Ctrl</kbd> + <kbd>S</kbd> <span>Save current file</span></li>
-                    <li><kbd>Ctrl</kbd> + <kbd>F</kbd> <span>Open Search & Replace</span></li>
-                    <li><kbd>Ctrl</kbd> + <kbd>B</kbd> <span>Toggle Sidebar</span></li>
-                    <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> <span>Send message in Codex chat</span></li>
-                </ul>
-                <h4><i class="fas fa-lightbulb"></i> Useful Tips</h4>
+                <div class="guide-cat-title"><i class="fas fa-keyboard"></i> Shortcuts</div>
+                <div class="guide-kbd-grid">
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>S</kbd></div><span>Save</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>F</kbd></div><span>Search / Replace</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>B</kbd></div><span>Toggle Sidebar</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd></div><span>Send Codex Chat</span></div>
+                </div>
+                <div class="guide-cat-title" style="margin-top: 14px;"><i class="fas fa-lightbulb"></i> Quick Tips</div>
                 <ul class="guide-tip-list">
-                    <li><strong>Drag & Drop Images:</strong> Drag any image from the left sidebar directly into the editor to insert <code>\\includegraphics</code>.</li>
-                    <li><strong>RSJ Template:</strong> Files using <code>\\documentclass{jrsj}</code> automatically switch to <code>uplatex + dvipdfmx</code>.</li>
-                    <li><strong>Mobile Access:</strong> Access via Tailscale from your phone browser and use "Add to Home Screen" for a full-screen app experience.</li>
+                    <li>Drag images from the left tree directly into the editor.</li>
+                    <li><code>\\documentclass{jrsj}</code> auto-switches to <code>uplatex</code>.</li>
+                    <li>Files edited on your phone save directly to this PC.</li>
                 </ul>
             </div>
         `;
         return;
     }
 
+    // Japanese (Default) - Concise & Visual
     if (currentGuideTab === 'quickstart') {
         body.innerHTML = `
-            <div class="guide-steps">
-                <div class="guide-step">
-                    <div class="guide-step-num">1</div>
-                    <div>
-                        <h4>.tex ファイルを開く・作成する</h4>
-                        <p>左の<strong>ファイル</strong>一覧から編集したいファイルを選ぶか、<i class="fas fa-file-circle-plus"></i> ボタンで新規作成します。論文は <code>documents/</code> フォルダ内に作るとツール本体と分離して管理できます。</p>
-                    </div>
+            <div class="guide-flow-grid">
+                <div class="guide-flow-card">
+                    <div class="guide-flow-top"><span class="guide-step-num">1</span><i class="far fa-folder-open"></i></div>
+                    <h4>ファイルを開く</h4>
+                    <p>左の一覧から選択（論文は <code>documents/</code> 推奨）</p>
                 </div>
-                <div class="guide-step">
-                    <div class="guide-step-num">2</div>
-                    <div>
-                        <h4>文章を編集・図表を挿入する</h4>
-                        <p>中央のエディタで文章を書きます。上部のボタンから画像・表・数式・引用をワンクリックで挿入できます。<strong>自動保存</strong>が ON なら入力後に自動で保存されます。</p>
-                    </div>
+                <div class="guide-flow-card">
+                    <div class="guide-flow-top"><span class="guide-step-num">2</span><i class="fas fa-pen"></i></div>
+                    <h4>文章を書く</h4>
+                    <p>中央で編集。<strong>自動保存</strong>でそのまま保存</p>
                 </div>
-                <div class="guide-step">
-                    <div class="guide-step-num">3</div>
-                    <div>
-                        <h4>コンパイルして PDF を確認する</h4>
-                        <p><strong>コンパイル</strong>を押すと右側に PDF が表示されます（<strong>自動コンパイル</strong> ON なら保存時に自動更新）。カーソル行に対応するページへ自動で移動します。</p>
-                    </div>
+                <div class="guide-flow-card">
+                    <div class="guide-flow-top"><span class="guide-step-num">3</span><i class="fas fa-play"></i></div>
+                    <h4>コンパイル</h4>
+                    <p>右側に PDF 表示（カーソル行のページへ自動移動）</p>
                 </div>
-                <div class="guide-step">
-                    <div class="guide-step-num">4</div>
-                    <div>
-                        <h4>Git で保存・Codex AI に相談する</h4>
-                        <p><strong>Git</strong> ボタンから GitHub へのコミット・push が GUI で行えます。<strong>Codex</strong> を開くと、編集中のファイルを見ながら AI に推敲や修正を依頼できます。</p>
-                    </div>
+                <div class="guide-flow-card">
+                    <div class="guide-flow-top"><span class="guide-step-num">4</span><i class="fab fa-git-alt"></i></div>
+                    <h4>Git / Codex AI</h4>
+                    <p><strong>Git</strong> で同期、<strong>Codex</strong> で AI に推敲を依頼</p>
                 </div>
             </div>
+            <div class="guide-mini-note"><i class="fas fa-circle-info"></i> 各ボタンにカーソルを合わせると、その場で短い機能説明が出ます。</div>
         `;
         return;
     }
 
     if (currentGuideTab === 'buttons') {
-        const items = [
-            ['fas fa-heading', '小節 (+Subsec)', 'カーソル位置に \\subsection{} のひな形を挿入します。'],
-            ['far fa-image', '画像 (Image)', '画像をアップロード、または既存画像を選んで figure 環境を挿入します。'],
-            ['fas fa-columns', '並列画像 (Side)', '複数の画像を横並びで配置するコードを挿入します。'],
-            ['fas fa-quote-right', '引用 (Cite)', '登録済みの文献から選んで \\cite{} を挿入します。'],
-            ['fas fa-table', '表 (Table)', '行数・列数を指定して表（table / tabular）のひな形を作成します。'],
-            ['fas fa-list-ol', 'リスト (List)', '箇条書きや番号付きリストを挿入します。'],
-            ['fas fa-book', '文献追加 (+Ref)', '論文や Web サイトの情報を入力し、.bib や文献欄へ追加します。'],
-            ['fas fa-square-root-variable', '数式 (Eq)', 'equation / align などの数式環境を挿入します。'],
-            ['fas fa-file-export', '改ページ (+Page)', 'カーソル位置に \\newpage を挿入します。'],
-            ['fab fa-git-alt', 'Git', 'documents/ の差分確認・コミット・SSH鍵設定・push / pull を行います。'],
-            ['fas fa-cloud-download-alt', '更新 (Update)', '論文ファイルを上書きせず、エディタ本体だけを最新版へ更新します。'],
-            ['fas fa-robot', 'Codex', 'AI チャットを開き、編集中のファイルに対する修正指示を送ります。'],
-            ['fas fa-search', '検索 (Search)', '開いているファイル内の文字検索・置換パネルを開きます。'],
-            ['fas fa-thumbtack', 'メイン設定 (Set Main)', '複数ファイル構成のとき、コンパイル対象となる親 .tex を固定します。'],
-            ['fas fa-play', 'コンパイル (Compile)', 'LaTeX をコンパイルして PDF プレビューを更新します。'],
-            ['fas fa-globe', '日本語 / EN', '画面上のボタン表記とツールチップを日本語・英語で切り替えます。']
+        const groups = [
+            ['文章・図表の挿入', [
+                ['fas fa-heading', '小節', '\\subsection{} を挿入'],
+                ['far fa-image', '画像', '画像をアップロード・挿入'],
+                ['fas fa-columns', '並列画像', '画像を横並びで挿入'],
+                ['fas fa-quote-right', '引用', '\\cite{} を選んで挿入'],
+                ['fas fa-table', '表', '行列指定で表を作成'],
+                ['fas fa-list-ol', 'リスト', '箇条書き・番号リスト'],
+                ['fas fa-book', '文献追加', '.bib や文献欄へ登録'],
+                ['fas fa-square-root-variable', '数式', '数式環境を挿入'],
+                ['fas fa-file-export', '改ページ', '\\newpage を挿入']
+            ]],
+            ['保存・ビルド・検索', [
+                ['far fa-save', '保存', 'ファイルを保存 (Ctrl+S)'],
+                ['fas fa-play', 'コンパイル', 'PDF を生成して更新'],
+                ['fas fa-thumbtack', 'メイン設定', 'コンパイル対象を固定'],
+                ['fas fa-search', '検索', '文字検索と置換']
+            ]],
+            ['管理・AI・設定', [
+                ['fab fa-git-alt', 'Git', '差分・コミット・push'],
+                ['fas fa-robot', 'Codex', 'AI チャットで編集'],
+                ['fas fa-cloud-download-alt', '更新', 'ツール本体を最新化'],
+                ['fas fa-globe', '日本語 / EN', '表示言語を切替']
+            ]]
         ];
-        body.innerHTML = `<div class="guide-btn-grid">${items.map(([icon, name, desc]) => `
-            <div class="guide-btn-card">
-                <div class="guide-btn-head"><i class="${icon}"></i> <strong>${name}</strong></div>
-                <p>${desc}</p>
+        body.innerHTML = groups.map(([title, items]) => `
+            <div class="guide-cat-title">${title}</div>
+            <div class="guide-compact-grid">${items.map(([icon, name, desc]) => `
+                <div class="guide-compact-card">
+                    <i class="${icon}"></i>
+                    <div><strong>${name}</strong><span>${desc}</span></div>
+                </div>
+            `).join('')}</div>
+        `).join('');
+        return;
+    }
+
+    if (currentGuideTab === 'tailscale') {
+        body.innerHTML = `
+            <div class="guide-ts-steps">
+                <div class="guide-ts-step">
+                    <span class="guide-step-num">1</span>
+                    <div class="guide-ts-content">
+                        <h4>PC に Tailscale を入れて公開（初回のみ）</h4>
+                        <p><a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> にログインし、PC のターミナルで 1 回実行：</p>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">Linux</span>
+                            <code>sudo tailscale serve --bg 8001</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">Win</span>
+                            <code>tailscale serve --bg 8001</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="guide-ts-step">
+                    <span class="guide-step-num">2</span>
+                    <div class="guide-ts-content">
+                        <h4>スマホに Tailscale アプリを入れる</h4>
+                        <p>公式 <strong>Tailscale</strong> アプリ（iOS / Android）を入れ、PC と<strong>同じアカウント</strong>でログインして <strong>ON</strong> にする。</p>
+                    </div>
+                </div>
+                <div class="guide-ts-step">
+                    <span class="guide-step-num">3</span>
+                    <div class="guide-ts-content">
+                        <h4>表示された URL を開いてホーム画面に追加</h4>
+                        <p><code>https://&lt;PC名&gt;.&lt;tailnet&gt;.ts.net</code> を Safari / Chrome で開き、<strong>「ホーム画面に追加」</strong>でアプリ化完了。</p>
+                    </div>
+                </div>
             </div>
-        `).join('')}</div>`;
+            <div class="guide-mini-note"><i class="fas fa-lock"></i> 自分の端末専用・URL は PC/Docker 再起動後も固定です（外出中は PC をスリープしない設定にしてください）。</div>
+        `;
         return;
     }
 
     body.innerHTML = `
         <div class="guide-tips-section">
-            <h4><i class="fas fa-keyboard"></i> キーボードショートカット</h4>
-            <ul class="guide-shortcut-list">
-                <li><kbd>Ctrl</kbd> + <kbd>S</kbd> <span>現在のファイルを保存</span></li>
-                <li><kbd>Ctrl</kbd> + <kbd>F</kbd> <span>検索・置換パネルを開く</span></li>
-                <li><kbd>Ctrl</kbd> + <kbd>B</kbd> <span>サイドバーを開閉</span></li>
-                <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> <span>Codex チャットを送信</span></li>
-            </ul>
-            <h4><i class="fas fa-lightbulb"></i> 便利な使い方のコツ</h4>
+            <div class="guide-cat-title"><i class="fas fa-keyboard"></i> ショートカット</div>
+            <div class="guide-kbd-grid">
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>S</kbd></div><span>保存</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>F</kbd></div><span>検索・置換</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>B</kbd></div><span>サイドバー開閉</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd></div><span>Codex 送信</span></div>
+            </div>
+            <div class="guide-cat-title" style="margin-top: 14px;"><i class="fas fa-lightbulb"></i> 覚えておくと便利</div>
             <ul class="guide-tip-list">
-                <li><strong>ホバーで機能確認:</strong> 各ボタンにマウスカーソルを合わせると、小さな機能紹介カードが表示されます。</li>
-                <li><strong>画像のドラッグ＆ドロップ:</strong> 左のファイル一覧にある画像をエディタへドラッグすると、そのまま <code>\\includegraphics</code> を挿入できます。</li>
-                <li><strong>RSJ テンプレート自動判定:</strong> <code>\\documentclass{jrsj}</code> を含むファイルは自動で <code>uplatex + dvipdfmx</code> に切り替わります。</li>
-                <li><strong>スマホからの編集:</strong> Tailscale 経由でスマホブラウザから開き「ホーム画面に追加」すると、アプリのように編集・PDF 確認ができます。</li>
+                <li>左一覧の画像をエディタへ<strong>ドラッグ＆ドロップ</strong>で挿入できます。</li>
+                <li><code>\\documentclass{jrsj}</code> は自動で <code>uplatex</code> に切り替わります。</li>
+                <li>スマホで編集した内容は PC のフォルダへ即座に保存されます。</li>
             </ul>
         </div>
     `;
