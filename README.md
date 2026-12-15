@@ -83,6 +83,22 @@ docker compose up -d --build
 
 > いずれもウィンドウに進捗が日本語で表示されます。エラー時はメッセージを確認してください。
 
+## Ubuntu（Linux）での簡単起動・停止
+
+Ubuntu / Linux では `start.sh` / `stop.sh` で素早く起動・停止できます（ツールの更新確認・適用はブラウザ上の Web GUI に一本化しています）。
+
+*   **起動**:
+    ```bash
+    ./start.sh
+    ```
+    *   初回（イメージ未作成時）や `Dockerfile` / `.dockerignore` に変更があった場合のみ自動でビルドし、変更がない通常時は `docker compose up -d` で高速起動してブラウザを開きます（強制再ビルドしたい場合は `./start.sh --build`）。
+    *   Web GUI のアップデートで Docker 関連ファイルが更新された場合も、`./start.sh` を再実行するだけで自動的に再ビルド・反映されます。
+*   **停止**:
+    ```bash
+    ./stop.sh
+    ```
+    *   デフォルトは `docker compose stop`（コンテナを保持したまま停止）です。コンテナやネットワークごと削除したい場合は `./stop.sh --clean` を実行します。
+
 ## スマホからのアクセス・編集（Tailscale + PWA）
 
 自宅や研究室の PC で Docker コンテナを起動したままにしておけば、移動中でもスマホのブラウザから PC と同じ GUI で TeX 編集・コンパイル・PDF 確認・Codex チャットができます。

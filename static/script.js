@@ -2780,10 +2780,12 @@ function renderToolUpdateResult(data) {
     const commits = document.getElementById('tool-update-commits');
     if (!data.safe_to_apply) {
         status.textContent = data.safety_message || '安全確認に失敗したためアップデートを停止しました。';
+    } else if (data.update_available) {
+        status.textContent = data.rebuild_required
+            ? `${data.changes.length}件のアップデートがあります（Docker関連の変更を含むため、適用後に再ビルドが必要です）。`
+            : `${data.changes.length}件のアップデートがあります。`;
     } else {
-        status.textContent = data.update_available
-            ? `${data.changes.length}件のアップデートがあります。`
-            : '現在のツールは最新版です。';
+        status.textContent = '現在のツールは最新版です。';
     }
     if (Array.isArray(data.commit_messages) && data.commit_messages.length) {
         const title = document.createElement('strong');
@@ -2804,13 +2806,32 @@ function renderToolUpdateResult(data) {
     }
     document.getElementById('tool-update-apply-btn').style.display =
         data.update_available && data.safe_to_apply ? 'inline-block' : 'none';
+    const dockerNotice = data.rebuild_required
+        ? `Docker再ビルド: 必要 (${(data.docker_changes || []).join(', ')})\n`
+        : 'Docker再ビルド: 不要（適用後に自動リロードで反映）\n';
     showToolUpdateLog(
         `upstream: ${data.upstream}\n` +
         `前回適用: ${data.applied_commit || '(記録なし)'}\n` +
         `取得先: ${data.commit}\n` +
         `安全確認: ${data.safety_message}\n` +
+        dockerNotice +
         `保持対象: ${data.preserved.join(', ')}`
     );
+}
+
+async function waitForServerAndReload() {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+        try {
+            const res = await fetch('/api/files', { cache: 'no-store' });
+            if (res.ok) break;
+        } catch (_) {
+            // uvicorn リロード中は一時的に接続失敗するため待機
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    window.location.reload();
 }
 
 async function applyToolUpdate() {
@@ -2822,10 +2843,19 @@ async function applyToolUpdate() {
         const res = await fetch('/api/tool-update/apply', { method: 'POST' });
         const data = await readResponseData(res);
         if (!res.ok) throw new Error(data.detail || 'アップデートを適用できませんでした。');
-        document.getElementById('tool-update-status').textContent =
-            'アップデートを適用しました。start.bat（または docker compose restart）で再起動してください。スマホ接続を使う場合は下の「接続手順を見る」から設定できます。';
         document.getElementById('tool-update-apply-btn').style.display = 'none';
         showToolUpdateLog(data.log || 'アップデートが完了しました。');
+        if (data.rebuild_required) {
+            const filesText = Array.isArray(data.docker_changes) && data.docker_changes.length
+                ? `（${data.docker_changes.join(', ')}）`
+                : '';
+            document.getElementById('tool-update-status').textContent =
+                `アップデートを適用しました。Docker関連ファイル${filesText}が更新されたため、Ubuntu/Linux は「./start.sh」、Windows は「start.bat」を実行して反映してください（再ビルドは自動判定されます）。スマホ接続を使う場合は下の「接続手順を見る」から設定できます。`;
+        } else {
+            document.getElementById('tool-update-status').textContent =
+                'アップデートを適用しました。最新版を反映するため画面を再読み込みしています...';
+            waitForServerAndReload();
+        }
     } catch (e) {
         document.getElementById('tool-update-status').textContent = 'アップデートに失敗しました。';
         showToolUpdateLog(e.message, true);

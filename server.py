@@ -26,6 +26,99 @@ EXCLUDED_FILES = {"server.py", "Dockerfile", "docker-compose.yml"}
 STATIC_CACHE_BUSTER = str(int(time.time()))
 
 
+def _detect_host_owner() -> tuple[int, int] | None:
+    """バインドマウントされた作業ディレクトリのホスト側所有者 (uid, gid) を取得する。
+    Windows Docker Desktop 等で ROOT_DIR が root(0:0) 所有の場合は None を返す。
+    """
+    if not hasattr(os, "lchown"):
+        return None
+    try:
+        st = os.stat(ROOT_DIR)
+        if st.st_uid != 0 or st.st_gid != 0:
+            return (st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    return None
+
+
+HOST_OWNER = _detect_host_owner()
+
+
+def sync_owner(path: str, include_parents: bool = False) -> None:
+    """コンテナ内(root)が作成・更新したファイル/ディレクトリの所有者をホスト側ユーザーへ揃える。"""
+    if HOST_OWNER is None or not path:
+        return
+    uid, gid = HOST_OWNER
+    abs_path = os.path.abspath(path)
+    targets = [abs_path]
+    if include_parents:
+        cur = os.path.dirname(abs_path)
+        while cur and cur != ROOT_DIR:
+            try:
+                if os.path.commonpath([ROOT_DIR, cur]) != ROOT_DIR:
+                    break
+            except ValueError:
+                break
+            targets.append(cur)
+            cur = os.path.dirname(cur)
+    for target in targets:
+        try:
+            st = os.lstat(target)
+            if st.st_uid == 0 or st.st_gid == 0:
+                os.lchown(target, uid, gid)
+        except OSError:
+            pass
+
+
+def sync_root_owned_in_dir(directory: str, recursive: bool = False) -> None:
+    """指定ディレクトリ内の root 所有ファイル・ディレクトリをホスト側ユーザー所有に揃える。"""
+    if HOST_OWNER is None or not directory or not os.path.isdir(directory):
+        return
+    uid, gid = HOST_OWNER
+    sync_owner(directory)
+    if not recursive:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_uid == 0 or st.st_gid == 0:
+                            os.lchown(entry.path, uid, gid)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return
+
+    for root, dirs, files in os.walk(directory):
+        if os.path.abspath(root) == ROOT_DIR and ".git" in dirs:
+            dirs.remove(".git")
+        for name in dirs:
+            target = os.path.join(root, name)
+            try:
+                st = os.lstat(target)
+                if st.st_uid == 0 or st.st_gid == 0:
+                    os.lchown(target, uid, gid)
+            except OSError:
+                pass
+        for name in files:
+            target = os.path.join(root, name)
+            try:
+                st = os.lstat(target)
+                if st.st_uid == 0 or st.st_gid == 0:
+                    os.lchown(target, uid, gid)
+            except OSError:
+                pass
+
+
+if HOST_OWNER is not None:
+    threading.Thread(
+        target=sync_root_owned_in_dir,
+        args=(ROOT_DIR, True),
+        daemon=True,
+    ).start()
+
+
 def resolve_project_path(path: str) -> str:
     """プロジェクト外へのパス指定を拒否して絶対パスへ変換する。"""
     normalized = os.path.normpath(path or ".")
@@ -129,6 +222,7 @@ def save_file(file_path: str, file: FileContent):
         full_path = resolve_project_path(file_path)
         with open(full_path, 'w', encoding='utf-8') as f:
             f.write(file.content)
+        sync_owner(full_path)
         return {"status": "success"}
     except HTTPException:
         raise
@@ -150,6 +244,7 @@ def create_file(request: CreateFileRequest):
     os.makedirs(os.path.dirname(full_path), exist_ok=True)
     with open(full_path, "w", encoding="utf-8") as f:
         f.write(request.content)
+    sync_owner(full_path, include_parents=True)
 
     return {"status": "success", "path": rel_path}
 
@@ -163,6 +258,7 @@ def create_directory(request: CreateDirectoryRequest):
     if os.path.exists(full_path):
         raise HTTPException(status_code=409, detail="Directory already exists")
     os.makedirs(full_path)
+    sync_owner(full_path, include_parents=True)
     return {"status": "success", "path": rel_path}
 
 @app.delete("/api/files/{file_path:path}")
@@ -219,6 +315,7 @@ def rename_file(request: RenameFileRequest):
 
     os.makedirs(os.path.dirname(new_full_path), exist_ok=True)
     os.replace(old_full_path, new_full_path)
+    sync_owner(new_full_path, include_parents=True)
     return {"status": "success", "path": new_rel_path}
 
 @app.get("/api/raw/{file_path:path}")
@@ -248,6 +345,7 @@ async def upload_file(file: UploadFile = File(...), directory: str = Form(".")):
         full_path = os.path.join(target_dir_path, filename)
         with open(full_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
+        sync_owner(full_path, include_parents=True)
 
         rel_path = os.path.relpath(full_path, ROOT_DIR)
         return {"status": "success", "filename": filename, "path": rel_path}
@@ -289,6 +387,7 @@ def read_text_file(path: str) -> str:
 
 DOCUMENTS_DIR = os.path.join(ROOT_DIR, "documents")
 os.makedirs(DOCUMENTS_DIR, exist_ok=True)
+sync_owner(DOCUMENTS_DIR)
 SSH_DIR = os.path.expanduser("~/.ssh")
 SSH_PRIVATE_KEY = os.path.join(SSH_DIR, "id_ed25519")
 SSH_PUBLIC_KEY = f"{SSH_PRIVATE_KEY}.pub"
@@ -301,10 +400,18 @@ TOOL_UPDATE_FILES = {
     "Dockerfile",
     "HowToUse.md",
     "README.md",
+    "create_shortcut.bat",
     "docker-compose.yml",
     "server.py",
     "start.bat",
-    "stop.bat"
+    "stop.bat",
+    "start.sh",
+    "stop.sh"
+}
+DOCKER_REBUILD_FILES = {
+    ".dockerignore",
+    "Dockerfile",
+    "docker-compose.yml"
 }
 TOOL_UPDATE_DIRECTORIES = ("readme_images/", "static/", "templates/")
 CODEX_TIMEOUT_SECONDS = 240
@@ -340,15 +447,19 @@ def run_git(
     timeout: int = 30
 ) -> subprocess.CompletedProcess:
     """文書専用ディレクトリでGitコマンドを実行する。"""
-    return subprocess.run(
-        git_command(*args),
-        cwd=DOCUMENTS_DIR,
-        capture_output=True,
-        text=True,
-        check=check,
-        env=env,
-        timeout=timeout
-    )
+    try:
+        return subprocess.run(
+            git_command(*args),
+            cwd=DOCUMENTS_DIR,
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env,
+            timeout=timeout
+        )
+    finally:
+        if args and args[0] in {"init", "config", "remote", "add", "reset", "commit", "pull", "checkout", "merge"}:
+            sync_root_owned_in_dir(DOCUMENTS_DIR, recursive=True)
 
 
 def is_documents_repository() -> bool:
@@ -802,6 +913,7 @@ def stream_codex_chat(request: CodexChatRequest):
     finally:
         if process is not None and process.poll() is None:
             process.kill()
+        sync_root_owned_in_dir(ROOT_DIR, recursive=True)
         codex_lock.release()
 
 
@@ -832,6 +944,7 @@ def run_codex_chat(request: CodexChatRequest) -> dict:
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="Codexの処理がタイムアウトしました。指示を小さく分けてください。")
     finally:
+        sync_root_owned_in_dir(ROOT_DIR, recursive=True)
         codex_lock.release()
 
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
@@ -1014,15 +1127,19 @@ def get_tool_update_payload() -> dict:
         with open(local_path, "rb") as local_file:
             if local_file.read() != content:
                 changes.append(path)
+    sorted_changes = sorted(changes)
+    docker_changes = [path for path in sorted_changes if path in DOCKER_REBUILD_FILES]
     return {
-        "update_available": bool(changes),
+        "update_available": bool(sorted_changes),
         "commit": commit,
         "applied_commit": applied_commit,
         "safe_to_apply": safety["safe_to_apply"],
         "is_downgrade": safety["is_downgrade"],
         "safety_message": safety["message"],
         "commit_messages": get_tool_commit_messages(applied_commit, commit),
-        "changes": sorted(changes),
+        "changes": sorted_changes,
+        "docker_changes": docker_changes,
+        "rebuild_required": bool(docker_changes),
         "upstream": TOOL_UPSTREAM_URL,
         "preserved": ["documents/", "main.tex", "main.pdf"]
     }
@@ -1156,6 +1273,8 @@ def compile_latex(request: CompileRequest = Body(...)):
         if os.path.exists(log_full_path):
             logs = read_text_file(log_full_path)
         return {"status": "error", "logs": logs}
+    finally:
+        sync_root_owned_in_dir(os.path.dirname(target_full_path) or ROOT_DIR, recursive=False)
 
 @app.get("/api/log")
 def get_compile_log(filename: str):
@@ -1506,7 +1625,20 @@ def apply_tool_update():
             temporary_path = temporary.name
         os.chmod(temporary_path, mode or 0o644)
         os.replace(temporary_path, destination)
+        sync_owner(destination, include_parents=True)
     write_applied_tool_commit(payload["commit"])
+    docker_changes = [path for path in update_paths if path in DOCKER_REBUILD_FILES]
+    rebuild_required = bool(docker_changes)
+    server_reloaded = "server.py" in update_paths
+    if rebuild_required:
+        next_step_message = (
+            f"Docker関連ファイル（{', '.join(docker_changes)}）が更新されました。\n"
+            "反映するには再起動してください（再ビルドは自動判定されます）:\n"
+            "  - Ubuntu/Linux: ./start.sh を実行\n"
+            "  - Windows: start.bat を実行"
+        )
+    else:
+        next_step_message = "Docker関連の変更はありません。画面を再読み込みして最新版を反映します。"
     return {
         "status": "success",
         "log": (
@@ -1514,11 +1646,14 @@ def apply_tool_update():
             f"適用コミット: {payload['commit']}\n"
             f"アップデート内容:\n" + "\n".join(payload["commit_messages"]) + "\n"
             "documents/、main.tex、main.pdfは変更していません。\n"
-            "Dockerfile等の反映にはstart.batから再起動してください。"
+            + next_step_message
         ),
         "commit": payload["commit"],
         "changes": update_paths,
-        "restart_required": True
+        "docker_changes": docker_changes,
+        "rebuild_required": rebuild_required,
+        "restart_required": rebuild_required,
+        "server_reloaded": server_reloaded
     }
 
 
