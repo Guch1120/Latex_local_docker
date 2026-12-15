@@ -112,7 +112,7 @@ echo
 echo "[3/3] サーバーの準備を待っています..."
 if command -v curl >/dev/null 2>&1; then
     for _ in $(seq 1 15); do
-        if curl -sf http://localhost:8001/ >/dev/null 2>&1; then
+        if curl -sf --max-time 2 http://127.0.0.1:8001/ >/dev/null 2>&1; then
             break
         fi
         sleep 1

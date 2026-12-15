@@ -18,3 +18,9 @@ volumes:
   latex_git_ssh:
   latex_codex_home:
   latex_tool_update:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.200.0/24

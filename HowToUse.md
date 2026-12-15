@@ -1,36 +1,26 @@
-# LaTeX の使い方
+# LaTeX の書き方・テンプレートガイド
 
-このリポジトリは，ブラウザ上で `.tex` ファイルを書き，Docker コンテナ内で PDF に変換するための LaTeX エディタです．
-LaTeX が初めての場合は，まず `test.tex` などで練習し，RSJ の論文を書く場合だけ `templates/RSJ/template.tex` をコピーして使ってください．
+このドキュメントでは，Web LaTeX Editor で論文を書くための **LaTeX の基本文法・RSJ 論文テンプレートの使い方・よくあるコンパイルエラーの対処法** をまとめています．  
+環境のセットアップ・起動・停止・スマホ接続（Tailscale + PWA）・エディタの各機能（Git / Update / Codex など）については **[README.md](README.md)** を参照してください．
 
-## 1. 起動する
+LaTeX が初めての場合は，まず `documents/` 内に練習用の `.tex` ファイルを作って試し，RSJ の論文を書く場合は `templates/RSJ/template.tex`（または分割版の `templates/RSJ/split_template/`）をコピーして使ってください．
 
-Docker Desktop または Docker が起動している状態で，このディレクトリで次を実行します．
+## 1. 起動とアクセス（概要）
 
-```bash
-docker compose up -d --build
-```
+* **Windows**: `start.bat` をダブルクリック（停止は `stop.bat`）
+* **Ubuntu / Linux**: `./start.sh` を実行（停止は `./stop.sh`）
+* **アクセス先**: `http://localhost:8001`
 
-現在の `docker-compose.yml` では，ブラウザで次を開きます．
-
-```text
-http://localhost:8001
-```
-
-起動しているコンテナを確認したい場合は次を使います．
-
-```bash
-docker ps
-```
+詳しい手順やトラブルシューティングは [README.md](README.md) を参照してください．
 
 ## 2. 画面の基本操作
 
 - 左側のファイル一覧から `.tex` ファイルを選びます．
 - 中央のエディタで文章を書きます．
-- `Save` で保存します．
+- `Save`（`Ctrl+S`）で保存します．
 - `Compile` で PDF を作ります．
-- 右側に PDF が表示されます．
-- エラーが出た場合は `log` を開き，最初の `! LaTeX Error` 付近を確認します．
+- 右側に PDF が表示されます（カーソル行に対応するページが開きます）．
+- エラーが出た場合は自動で表示される `.log` を確認し，最初の `! LaTeX Error` 付近を見ます．
 
 ## 3. LaTeX ファイルの最小形
 

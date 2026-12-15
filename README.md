@@ -1,105 +1,72 @@
 # Web LaTeX Editor
 
-Dockerを使用して動作する、Cloud LaTeX風のWebベースLaTeXエディタ
-ファイルの編集、アップロード、画像の挿入、PDFのコンパイルとプレビューが可能
+Docker を使用して動作する、Cloud LaTeX 風の Web ベース LaTeX エディタです。  
+ブラウザ上で `.tex` ファイルの編集、画像アップロード・挿入、PDF のコンパイルとプレビュー、Git 管理、Codex による編集支援が行えます。
+
+> **ドキュメントの役割分担**
+> * **このファイル（`README.md`）**: 環境のセットアップ、起動・停止、アップデート、スマホ接続（Tailscale + PWA）、エディタの画面操作
+> * **[HowToUse.md](HowToUse.md)**: LaTeX の基本文法、図・表・数式・参考文献の書き方、RSJ 論文テンプレートの使い方、よくあるコンパイルエラーの対処法
 
 ## 必要条件
 
-*   Docker
-*   Docker Compose
+* Docker
+* Docker Compose（`docker compose` コマンド）
 
-## セットアップと起動方法
+---
 
-1.  gitクローンではなくzipファイルとしてダウンロード． \
-    緑色のcodeボタンを押すと画像のような一覧が出てくるから下のzip downloadを選択．
+## 1. ダウンロード（初回のみ）
+
+Git クローン、または GitHub ページの緑色の `Code` ボタン → `Download ZIP` からダウンロードして解凍します。
+
 ![how_to_zip_download](readme_images/how_to_zip_download.png)
 
-2. ファイルマネージャからzipファイルを解凍．
-3. ターミナルを開いて解凍したディレクトリに移動．
-4. そこでgitの設定を始める
-    ```bash
-    git init
-    ```
-5. gitの設定をしておく．参考は[Qiita](https://qiita.com/folivora/items/763d06b26bafd573a456). \
-   この記事の5-5のコミットまででいい．
-6. 自分のgithubのページを開いてRepositoriesに移動する． \
-   右上の緑色のNewボタンを押す
-   ![git_create](readme_images/git_create.png)
-   リポジトリの名前は好きな名前にする． \
-   Descriptionは説明なので適当に．無くてもいい． \
-   # Chose visibilityをPrivateにする！！！！ ここ大事!!!!  
-   そうしないとうっかり全世界に公開することになる．\
-   そこから下はいじらないでOK. \
-   readme・gitignore・LICENSEの追加の欄なのでガン無視．
-   <details>
-   <summary>これらが気になるのなら</summary>
+> 論文用の Git 管理（Private リポジトリ連携）は、エディタ起動後に画面上の `Git` ボタンから GUI で設定できます（手動で `git init` する必要はありません）。
 
-   - readmeは説明
-   - gitignoreはgitに上げないファイルの一覧設定
-   - LICENSEは著作権に関するファイル．オープンソースにしない限り基本無関係．
-   
-   </details>
+---
 
-    ![create_repo](readme_images/create_repo.png)
+## 2. 起動・停止方法
 
-7. ここまでできたらgitの準備は完了．あとはdocker環境を立ち上げるだけ．
-8. 以下のコマンドを実行してコンテナをビルド・起動
-    ```bash
-    docker compose up -d --build
-    ```
-9.ブラウザで [http://localhost:8001](http://localhost:8001) にアクセス
-
-### 違う画面が表示される場合
-
-以前に別のLaTeXエディタ用コンテナを起動していると、`localhost:8000` が別ディレクトリの環境を指している場合があります。
-その場合は起動中のコンテナを確認してください。
-
-```bash
-docker ps
-```
-
-このディレクトリの環境を起動し直す場合は、以下を実行します。
-
-```bash
-docker compose up -d --build
-```
-
-## Windows（Docker Desktop）での簡単起動・停止
-
-ターミナルやDockerの知識がなくても、ファイルをダブルクリックするだけで使えます。
+### Windows（Docker Desktop）
 あらかじめ [Docker Desktop](https://www.docker.com/products/docker-desktop/) をインストールしておいてください。
 
-*   **起動**: `start.bat` をダブルクリック
-    1. Docker Desktop が起動しているか確認（起動していなければ自動で立ち上げて待機）
-    2. 配布元リポジトリ（`Latex_local_docker`）から**ツール本体ファイルのみ**を最新版に同期（gitが無い場合は案内を表示してスキップ。あなたが作成した `.tex` 等の文書ファイルは上書きされません）
-    3. コンテナをビルド・起動
-    4. ブラウザで `http://localhost:8001` を自動で開く
-*   **停止**: `stop.bat` をダブルクリック
-    *   コンテナを停止します（`docker compose down` 相当）
-*   **デスクトップにアプリアイコンを作成（任意）**: `create_shortcut.bat` をダブルクリック
-    *   デスクトップに「Web LaTeX Editor」と「Web LaTeX Editor (停止)」のショートカットを作成します。Edge / Chrome がある環境ではアドレスバーのないアプリ風ウィンドウで起動します。
+* **起動**: `start.bat` をダブルクリック
+  1. Docker Desktop の起動を確認（未起動なら自動起動して待機）
+  2. 配布元リポジトリからツール本体を最新化（git が無い場合はスキップ、`documents/` 等は保持）
+  3. コンテナをビルド・起動し、ブラウザ（Edge / Chrome のアプリモード）で `http://localhost:8001` を開く
+* **停止**: `stop.bat` をダブルクリック（`docker compose down` 相当）
+* **デスクトップショートカット作成（任意）**: `create_shortcut.bat` をダブルクリック
+  * デスクトップに「Web LaTeX Editor」と「Web LaTeX Editor (停止)」を作成します。
 
-> **更新の仕組み**: 起動時に配布元 `https://github.com/Guch1120/Latex_local_docker.git` から `server.py` や `static/` などツール本体だけを取得して上書きします（あなたの origin が別リポジトリ＝zemi等でも影響しません）。`main.tex` / `test.tex` などの同梱サンプルは上書き対象なので、論文は別名ファイルを作成して執筆してください。起動スクリプト自身（`start.bat`）に更新がある場合は `start.bat.new` として取得し、次回起動時に自動適用されます。
+### Ubuntu / Linux
+* **起動**:
+  ```bash
+  ./start.sh
+  ```
+  * 初回（イメージ未作成時）や `Dockerfile` / `.dockerignore` に変更があった場合のみ自動でビルドします。変更がない通常時は `docker compose up -d` で高速に起動してブラウザを開きます（強制再ビルドは `./start.sh --build`）。
+  * ツールの更新確認・適用はブラウザ上の Web GUI（起動時の自動チェックまたは `Update` ボタン）で行います。Docker 関連ファイルが更新された場合も、`./start.sh` を再実行するだけで自動的に再ビルド・反映されます。
+* **停止**:
+  ```bash
+  ./stop.sh
+  ```
+  * デフォルトは `docker compose stop`（コンテナを保持したまま停止）です。コンテナやネットワークごと削除したい場合は `./stop.sh --clean` を実行します。
 
-> いずれもウィンドウに進捗が日本語で表示されます。エラー時はメッセージを確認してください。
+### 手動コマンドで起動・停止する場合
+```bash
+# 起動（初回・Dockerfile変更時は --build を付与）
+docker compose up -d --build
 
-## Ubuntu（Linux）での簡単起動・停止
+# 停止（コンテナ保持）
+docker compose stop
 
-Ubuntu / Linux では `start.sh` / `stop.sh` で素早く起動・停止できます（ツールの更新確認・適用はブラウザ上の Web GUI に一本化しています）。
+# 停止してコンテナ・ネットワークを削除
+docker compose down
+```
 
-*   **起動**:
-    ```bash
-    ./start.sh
-    ```
-    *   初回（イメージ未作成時）や `Dockerfile` / `.dockerignore` に変更があった場合のみ自動でビルドし、変更がない通常時は `docker compose up -d` で高速起動してブラウザを開きます（強制再ビルドしたい場合は `./start.sh --build`）。
-    *   Web GUI のアップデートで Docker 関連ファイルが更新された場合も、`./start.sh` を再実行するだけで自動的に再ビルド・反映されます。
-*   **停止**:
-    ```bash
-    ./stop.sh
-    ```
-    *   デフォルトは `docker compose stop`（コンテナを保持したまま停止）です。コンテナやネットワークごと削除したい場合は `./stop.sh --clean` を実行します。
+起動後、ブラウザで [http://localhost:8001](http://localhost:8001) にアクセスしてください。
 
-## スマホからのアクセス・編集（Tailscale + PWA）
+---
+
+## 3. スマホからのアクセス・編集（Tailscale + PWA）
 
 自宅や研究室の PC で Docker コンテナを起動したままにしておけば、移動中でもスマホのブラウザから PC と同じ GUI で TeX 編集・コンパイル・PDF 確認・Codex チャットができます。
 専用の TeX アプリをインストールする必要はありません。
@@ -139,13 +106,15 @@ Ubuntu / Linux では `start.sh` / `stop.sh` で素早く起動・停止でき�
 *   **モバイル PDF ビューア（PDF.js）**: iPhone / Android でも全ページを縦スクロール・ズーム表示可能
 *   **ファイル操作メニュー**: 各ファイル・フォルダ右端の `⋮` ボタンから新規作成・リネーム・削除・アップロードを実行可能
 
-## 使い方
+## 4. エディタの使い方と機能
+
+> LaTeX の文法、数式・図表の書き方、RSJ テンプレートの詳細な編集手順、よくあるコンパイルエラーの直し方は **[HowToUse.md](HowToUse.md)** にまとめています。
 
 ### 論文テンプレート（RSJ）
 
 日本ロボット学会誌（JRSJ）の公式LaTeXテンプレートを `templates/RSJ/` に同梱しています。
 `templates/RSJ/template.tex` を開いて `Compile` を押すだけで使えます（自分の論文として書くときはコピーして編集してください）。
-使い方の詳細は `templates/RSJ/README.md` と公式解説 `templates/RSJ/howtouse.pdf` を参照してください。
+使い方の詳細は [HowToUse.md](HowToUse.md)、`templates/RSJ/README.md`、公式解説 `templates/RSJ/howtouse.pdf` を参照してください。
 
 > RSJの `jrsj.cls` は (u)pLaTeX 専用クラスのため、`\documentclass{jrsj}` を検出すると
 > このエディタが自動で **uplatex + dvipdfmx** に切り替えてコンパイルします（エンジンを意識する必要はありません）。
@@ -169,6 +138,9 @@ Ubuntu / Linux では `start.sh` / `stop.sh` で素早く起動・停止でき�
         *   Gitエラーはコピー可能なログ欄へ表示
         *   SSH鍵をコンテナの永続ボリュームへ生成し、公開鍵のコピー、GitHub接続確認、pull/pushが可能
     *   `Update`: 公開配布元を読み取り専用upstreamとして確認し、論文を除くツール本体だけを更新
+        *   ブラウザアクセス時にも自動で更新チェックを行い、差分があればモーダルで通知
+        *   Docker関連ファイル（`Dockerfile` 等）の変更が無い場合は適用後に自動で画面リロードして即反映
+        *   Docker関連ファイルの変更がある場合は、再起動手順（Ubuntu: `./start.sh`、Windows: `start.bat`）を案内
     *   `Codex`: 右側ペインをCodexチャットに切り替え、現在開いているファイルとカーソル位置を含めて編集指示を送信
         *   未ログイン時はGUIの `Login` から認証URLを新しいタブで開き、ChatGPTにログイン
         *   応答中はCodex CLIと同様に処理ログをチャット欄へ逐次表示
@@ -176,24 +148,17 @@ Ubuntu / Linux では `start.sh` / `stop.sh` で素早く起動・停止でき�
 *   **右側**: PDFプレビュー。コンパイル成功時に自動更新され、エディタのカーソル行に対応するページを開く
     *   上部の `Codex` タブでチャット表示へ切り替え可能
 
-### 注意事項
-*   編集内容はコンテナ内のボリュームに保存される \
-    編集するファイルは.texファイルで、コンパイル結果はpdfファイルになる
-    ここのファイル群は全部まるっとホストとつなげてる
-*   ホスト側はポート8001番を使用します（コンテナ内8000番を `8001:8000` で公開）。変更したい場合は `docker-compose.yml` を編集
-*   Codexの通常ログイン用にホスト側ポート1455番も使用します（コンテナ内のログインリレーへ `1455:1456` で公開）
-*   Docker Composeのプロジェクト名は `latex_local_editor` に固定されているため、クローン後にフォルダ名を変更しても同じ名前で起動・停止できる
-*   論文ファイルは `documents/` に作成すると、ツール本体のGit履歴と分離して管理できます。GitHub側のリポジトリは必ずPrivateで作成してください
-*   privateリポジトリへのpull/pushにはSSH方式を使用します。Git画面に表示される公開鍵をGitHubへ登録してください
-*   SSH秘密鍵はDockerの名前付きボリューム `latex_git_ssh` に保存され、通常の停止・再起動では削除されません
-*   Codex CLIのログイン情報はDockerの名前付きボリューム `latex_codex_home` に保存され、通常の停止・再起動では削除されません
-*   Update機能は公開配布元の読み取りだけを行うため、利用者に配布元リポジトリの書き込み権限は不要です
-
-## 停止方法
-
-```bash
-docker compose down
-```
+### 注意事項・トラブルシューティング
+*   作業ディレクトリ全体がホストとコンテナで共有（バインドマウント）されています。編集した `.tex` や生成された `.pdf` はホスト側にもそのまま保存されます
+*   Ubuntu / Linux 環境では、コンテナ内で生成・更新された PDF、ログ、アップロード画像、アップデート済みファイル等の所有者が自動でホスト側ユーザーへ揃うため、ファイルマネージャからのコピーや印刷もそのまま行えます
+*   ホスト側はポート **8001番** を使用します（コンテナ内 8000番を `8001:8000` で公開）。変更したい場合は `docker-compose.yml` を編集してください
+*   Codex の通常ログイン用にホスト側ポート **1455番** も使用します（`1455:1456`）
+*   Docker Compose のプロジェクト名は `latex_local_editor` に固定されており、ネットワークサブネットも一般的な Wi-Fi 帯域と衝突しにくい `172.31.200.0/24` に設定しています
+*   論文ファイルは `documents/` に作成すると、ツール本体の Git 履歴と分離して管理できます。GitHub 側のリポジトリは必ず **Private** で作成してください
+*   Private リポジトリへの pull/push には SSH 方式を使用します。Git 画面に表示される公開鍵を GitHub へ登録してください
+*   SSH 秘密鍵（`latex_git_ssh`）、Codex CLI のログイン情報（`latex_codex_home`）、アップデート履歴（`latex_tool_update`）は Docker の名前付きボリュームに保存され、通常の停止・再起動では削除されません
+*   Update 機能は公開配布元の読み取りだけを行うため、利用者に配布元リポジトリの書き込み権限は不要です
+*   **古い画面が表示される / `localhost:8000` が開く場合**: 現在のアクセス先は `http://localhost:8001` です。過去の環境やブラウザキャッシュ（PWA / Service Worker）が残っている場合は `http://localhost:8001` を開き、必要に応じてスーパーリロード（`Ctrl+Shift+R`）を行ってください。Docker ネットワークの作り直しが必要な場合は `./stop.sh --clean && ./start.sh`（または `docker compose down && docker compose up -d`）を実行してください
 
 
 
