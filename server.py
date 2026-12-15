@@ -1,4 +1,5 @@
 import os
+import gzip
 import subprocess
 import tempfile
 import io
@@ -1215,6 +1216,76 @@ def find_unsized_jpeg_includes(tex_full_path: str, visited: set[str] | None = No
     return warnings
 
 
+SYNCTEX_RECORD_RE = re.compile(r"^[hvxgk\$\[\(](\d+),(\d+)")
+
+
+def resolve_synctex_page(target_full_path: str, source_full_path: str, target_line: int) -> int:
+    """生成された .synctex.gz / .synctex を直接解析し、編集行に対応するページ番号を返す。"""
+    if target_line <= 0:
+        return 1
+    base = target_full_path.rsplit(".", 1)[0]
+    synctex_gz = base + ".synctex.gz"
+    synctex_plain = base + ".synctex"
+    if os.path.isfile(synctex_gz):
+        opener = lambda p: gzip.open(p, "rt", encoding="utf-8", errors="replace")
+        synctex_path = synctex_gz
+    elif os.path.isfile(synctex_plain):
+        opener = lambda p: open(p, "r", encoding="utf-8", errors="replace")
+        synctex_path = synctex_plain
+    else:
+        return 1
+
+    target_dir = os.path.dirname(target_full_path) or ROOT_DIR
+    norm_source = os.path.normpath(os.path.abspath(source_full_path))
+    real_source = os.path.realpath(norm_source)
+    rel_source = os.path.normpath(os.path.relpath(norm_source, target_dir))
+
+    matched_tags: set[str] = set()
+    best_before: tuple[int, int] | None = None  # (line_no, page) where line_no <= target_line
+    best_after: tuple[int, int] | None = None   # (line_no, page) where line_no > target_line
+    cur_page = 0
+
+    try:
+        with opener(synctex_path) as f:
+            for raw in f:
+                if raw.startswith("Input:"):
+                    parts = raw.strip().split(":", 2)
+                    if len(parts) != 3:
+                        continue
+                    tag, raw_path = parts[1], parts[2]
+                    cand = os.path.normpath(raw_path if os.path.isabs(raw_path) else os.path.join(target_dir, raw_path))
+                    if (
+                        cand == norm_source
+                        or os.path.realpath(cand) == real_source
+                        or os.path.normpath(os.path.relpath(cand, target_dir)) == rel_source
+                    ):
+                        matched_tags.add(tag)
+                elif raw.startswith("{") and raw[1:].strip().isdigit():
+                    cur_page = int(raw[1:].strip())
+                elif cur_page > 0 and matched_tags and len(raw) > 3 and raw[0] in "hvxgk$[(" :
+                    m = SYNCTEX_RECORD_RE.match(raw)
+                    if not m:
+                        continue
+                    tag = m.group(1)
+                    if tag not in matched_tags:
+                        continue
+                    lno = int(m.group(2))
+                    if lno <= target_line:
+                        if best_before is None or lno >= best_before[0]:
+                            best_before = (lno, cur_page)
+                    else:
+                        if best_after is None or lno < best_after[0]:
+                            best_after = (lno, cur_page)
+    except Exception:
+        return 1
+
+    if best_before is not None:
+        return best_before[1]
+    if best_after is not None:
+        return best_after[1]
+    return 1
+
+
 @app.post("/api/compile")
 def compile_latex(request: CompileRequest = Body(...)):
     """Compile specific tex file using latexmk."""
@@ -1240,25 +1311,9 @@ def compile_latex(request: CompileRequest = Body(...)):
 
         page = 1
         if request.line > 0:
-            target_dir = os.path.dirname(target_full_path) or ROOT_DIR
             source_file = request.source_filename or target_file
             source_full_path = resolve_project_path(source_file)
-            source_from_target = os.path.relpath(source_full_path, target_dir)
-            pdf_basename = os.path.basename(target_file).rsplit('.', 1)[0] + '.pdf'
-            try:
-                synctex_cmd = [
-                    "synctex", "view",
-                    "-i", f"{request.line}:1:{source_from_target}",
-                    "-o", pdf_basename,
-                ]
-                synctex_result = subprocess.run(
-                    synctex_cmd, cwd=target_dir, capture_output=True, text=True
-                )
-                match = re.search(r'^Page:(\d+)', synctex_result.stdout, re.MULTILINE)
-                if match:
-                    page = int(match.group(1))
-            except Exception:
-                pass
+            page = resolve_synctex_page(target_full_path, source_full_path, request.line)
 
         return {
             "status": "success", 

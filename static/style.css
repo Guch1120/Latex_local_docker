@@ -2465,14 +2465,16 @@ body.sidebar-collapsed .sidebar-toggle {
     font-size: 12px;
 }
 
-/* Header Tailscale mobile access status button */
+/* Top-right Tailscale mobile access status badge */
 .tailscale-status-btn {
+    margin-left: auto;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 12px;
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
     font-weight: 600;
     border: 1px solid rgba(148, 163, 184, 0.35);
     background: rgba(148, 163, 184, 0.12);

@@ -154,11 +154,6 @@
                 <div class="toolbar-group">
                     <button onclick="toggleSearchPanel(true)" data-tip="search"><i class="fas fa-search"></i>
                         <span data-i18n="btnSearch">検索</span></button>
-                    <button onclick="showGuideModal('tailscale')" id="tailscale-status-btn" class="tailscale-status-btn ts-unknown" data-tip="tailscale" aria-label="スマホ接続状態">
-                        <span class="ts-dot"></span>
-                        <i class="fas fa-mobile-screen-button"></i>
-                        <span id="tailscale-status-label">スマホ: 確認中</span>
-                    </button>
                     <button onclick="showGuideModal()" id="info-guide-btn" class="info-guide-btn" data-tip="guide" aria-label="使い方ガイド">
                         <i class="fas fa-circle-question"></i> <span data-i18n="btnGuide">使い方</span>
                     </button>
@@ -260,6 +255,11 @@
                 </button>
                 <button id="preview-mode-codex-btn" class="preview-mode-btn" onclick="showCodexPanel()" data-tip="codexTab">
                     <i class="fas fa-robot"></i> <span data-i18n="tabCodex">Codex</span>
+                </button>
+                <button onclick="showGuideModal('tailscale')" id="tailscale-status-btn" class="tailscale-status-btn ts-unknown" data-tip="tailscale" aria-label="スマホ接続状態">
+                    <span class="ts-dot"></span>
+                    <i class="fas fa-mobile-screen-button"></i>
+                    <span id="tailscale-status-label">スマホ: 確認中</span>
                 </button>
             </div>
             <div id="preview-panel" class="preview-panel active">
