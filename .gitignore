@@ -31,3 +31,6 @@ templates/RSJ/split_template/main.pdf
 # 文書はツール本体とは別のリポジトリで管理する。
 /documents/
 /Paper_2026/
+
+# ホスト側の Tailscale 状態キャッシュ
+.tailscale_status.json

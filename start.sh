@@ -126,16 +126,72 @@ if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2
 fi
 
 TS_IP=""
-if command -v tailscale >/dev/null 2>&1; then
-    TS_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
-fi
+TS_HTTPS_URL=""
+TS_STATE="not_installed"
+TS_BACKEND_STATE=""
+
+write_tailscale_status() {
+    local ts_installed="false"
+    local ts_logged_in="false"
+    local ts_serve_enabled="false"
+    local checked_at
+    checked_at="$(date -Iseconds 2>/dev/null || date)"
+
+    if command -v tailscale >/dev/null 2>&1; then
+        ts_installed="true"
+        local status_json=""
+        status_json="$(tailscale status --json 2>/dev/null || true)"
+        if [ -n "$status_json" ]; then
+            TS_BACKEND_STATE="$(printf '%s' "$status_json" | sed -n 's/.*"BackendState"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+        fi
+        TS_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
+
+        if [ "$TS_BACKEND_STATE" = "Running" ] || [ -n "$TS_IP" ]; then
+            ts_logged_in="true"
+            local serve_out=""
+            serve_out="$(tailscale serve status 2>/dev/null || true)"
+            if printf '%s' "$serve_out" | grep -q '8001'; then
+                ts_serve_enabled="true"
+                TS_HTTPS_URL="$(printf '%s' "$serve_out" | grep -oE 'https://[A-Za-z0-9._-]+\.ts\.net[^[:space:]]*' | head -n 1 || true)"
+                TS_STATE="ready"
+            else
+                TS_STATE="logged_in_no_serve"
+            fi
+        else
+            TS_STATE="logged_out"
+        fi
+    else
+        TS_STATE="not_installed"
+    fi
+
+    cat > "$SCRIPT_DIR/.tailscale_status.json" <<EOF
+{
+  "state": "${TS_STATE}",
+  "installed": ${ts_installed},
+  "logged_in": ${ts_logged_in},
+  "serve_enabled": ${ts_serve_enabled},
+  "backend_state": "${TS_BACKEND_STATE}",
+  "tailscale_ip": "${TS_IP}",
+  "https_url": "${TS_HTTPS_URL}",
+  "os": "$(uname -s 2>/dev/null || echo Linux)",
+  "checked_at": "${checked_at}"
+}
+EOF
+}
+
+write_tailscale_status
 
 echo
 echo "============================================"
 echo "   起動が完了しました！"
 echo "   PC用URL: http://localhost:8001"
-if [ -n "$TS_IP" ]; then
-    echo "   スマホ用URL (Tailscale): http://${TS_IP}:8001"
+if [ -n "$TS_HTTPS_URL" ]; then
+    echo "   スマホ用URL (Tailscale HTTPS): ${TS_HTTPS_URL}"
+elif [ -n "$TS_IP" ]; then
+    echo "   スマホ用URL (Tailscale IP): http://${TS_IP}:8001"
+    echo "   ※ HTTPS公開するには: sudo tailscale serve --bg 8001"
+elif [ "$TS_STATE" = "logged_out" ]; then
+    echo "   Tailscale: 未ログイン (sudo tailscale up でログインしてください)"
 fi
 echo "   （開かない場合はブラウザで上記URLにアクセスしてください）"
 echo

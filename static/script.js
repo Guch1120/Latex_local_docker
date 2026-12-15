@@ -58,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadFiles();
     refreshCodexLoginStatus();
     checkToolUpdateOnStartup();
+    refreshTailscaleStatus();
     initMobileSupport();
     registerPwaServiceWorker();
     initUiLanguage();
@@ -3498,6 +3499,7 @@ const FEATURE_TOOLTIPS = {
         update: ['ツール本体の更新確認', '配布元リポジトリからエディタ本体の最新版を確認・適用します（論文は上書きされません）。'],
         codex: ['Codex AI チャット', '現在開いているファイルとカーソル位置を共有して、AI に文章修正や LaTeX 編集を依頼できます。'],
         search: ['検索と置換 (Ctrl+F)', 'エディタ内の文字列を検索・一括置換します。'],
+        tailscale: ['スマホ接続（Tailscale）状態', 'スマホからこのPCのエディタへアクセスできる状態かを一目で確認し、導入・設定手順を開きます。'],
         guide: ['使い方ガイド・チュートリアル', '基本の執筆手順、各ボタンの機能一覧、ショートカットキーを確認できます。'],
         langToggle: ['表示言語を切り替え', 'ボタンや説明の表示を「日本語 ⇔ English」で切り替えます。'],
         save: ['保存 (Ctrl+S)', '現在編集中のファイルを保存します。未保存時は赤く「*」が付きます。'],
@@ -3533,6 +3535,7 @@ const FEATURE_TOOLTIPS = {
         update: ['Tool Update', 'Check and apply updates to the editor itself without overwriting your papers.'],
         codex: ['Codex AI Chat', 'Ask Codex AI to edit or polish your current LaTeX file.'],
         search: ['Search & Replace (Ctrl+F)', 'Find and replace text in the current file.'],
+        tailscale: ['Phone Access (Tailscale) Status', 'See at a glance whether your phone can reach this editor, and open setup instructions.'],
         guide: ['User Guide & Tutorial', 'Open the step-by-step tutorial, button reference, and shortcuts.'],
         langToggle: ['Switch Language', 'Toggle UI labels and tooltips between Japanese and English.'],
         save: ['Save (Ctrl+S)', 'Save the current file. Turns red with "*" when unsaved.'],
@@ -3561,6 +3564,7 @@ function toggleUiLanguage() {
     currentUiLang = currentUiLang === 'ja' ? 'en' : 'ja';
     localStorage.setItem(UI_LANG_STORAGE_KEY, currentUiLang);
     applyUiLanguage();
+    renderTailscaleStatusButton();
 }
 
 function applyUiLanguage() {
@@ -3787,40 +3791,68 @@ function renderGuideContent() {
         }
         if (currentGuideTab === 'tailscale') {
             body.innerHTML = `
+                ${buildTailscaleStatusBannerHtml('en')}
                 <div class="guide-ts-steps">
                     <div class="guide-ts-step">
                         <span class="guide-step-num">1</span>
                         <div class="guide-ts-content">
-                            <h4>Install & Login Tailscale on PC</h4>
-                            <p>Install <a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> on the PC running Docker, then sign in and run once:</p>
+                            <h4>Install Tailscale on PC</h4>
+                            <p>Run the official install command for your OS (or download from <a href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a>):</p>
                             <div class="guide-cmd-row">
                                 <span class="guide-os-badge">Linux</span>
-                                <code>sudo tailscale serve --bg 8001</code>
-                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                                <code>curl -fsSL https://tailscale.com/install.sh | sh</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'curl -fsSL https://tailscale.com/install.sh | sh')"><i class="far fa-copy"></i></button>
                             </div>
                             <div class="guide-cmd-row">
                                 <span class="guide-os-badge">Win</span>
-                                <code>tailscale serve --bg 8001</code>
-                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                                <code>winget install --id Tailscale.Tailscale -e</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'winget install --id Tailscale.Tailscale -e')"><i class="far fa-copy"></i></button>
+                            </div>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">macOS</span>
+                                <code>brew install --cask tailscale</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'brew install --cask tailscale')"><i class="far fa-copy"></i></button>
                             </div>
                         </div>
                     </div>
                     <div class="guide-ts-step">
                         <span class="guide-step-num">2</span>
                         <div class="guide-ts-content">
-                            <h4>Turn ON Tailscale on Your Phone</h4>
-                            <p>Install the official <strong>Tailscale</strong> app (iOS / Android), sign in with the <strong>same account</strong>, and turn it ON.</p>
+                            <h4>Log in to Tailscale (Required if "Logged out")</h4>
+                            <p>On Linux, run the command below and open the printed URL in your browser. On Windows/macOS, open the Tailscale app and sign in.</p>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">Linux</span>
+                                <code>sudo tailscale up</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale up')"><i class="far fa-copy"></i></button>
+                            </div>
                         </div>
                     </div>
                     <div class="guide-ts-step">
                         <span class="guide-step-num">3</span>
                         <div class="guide-ts-content">
-                            <h4>Open URL & Add to Home Screen</h4>
-                            <p>Open the printed <code>https://&lt;pc&gt;.&lt;tailnet&gt;.ts.net</code> in Safari/Chrome → <strong>Add to Home Screen</strong> for full-screen app mode.</p>
+                            <h4>Expose Port 8001 over HTTPS (Once)</h4>
+                            <p>After logging in, run once on the PC running Docker:</p>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">Linux</span>
+                                <code>sudo tailscale serve --bg 8001</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                            </div>
+                            <div class="guide-cmd-row">
+                                <span class="guide-os-badge">Win/Mac</span>
+                                <code>tailscale serve --bg 8001</code>
+                                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')"><i class="far fa-copy"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="guide-ts-step">
+                        <span class="guide-step-num">4</span>
+                        <div class="guide-ts-content">
+                            <h4>Connect from Your Phone & Add to Home Screen</h4>
+                            <p>Install the official <strong>Tailscale</strong> app (iOS / Android), sign in with the <strong>same account</strong>, turn it ON, and open the printed <code>https://&lt;pc&gt;.&lt;tailnet&gt;.ts.net</code> → <strong>Add to Home Screen</strong>.</p>
                         </div>
                     </div>
                 </div>
-                <div class="guide-mini-note"><i class="fas fa-lock"></i> Private to your Tailscale account. URL stays fixed even after PC/Docker restarts (keep PC awake while away).</div>
+                <div class="guide-mini-note"><i class="fas fa-lock"></i> Private to your Tailscale account. Re-run <code>./start.sh</code> or <code>start.bat</code> after setup to update the top status badge.</div>
             `;
             return;
         }
@@ -3914,40 +3946,68 @@ function renderGuideContent() {
 
     if (currentGuideTab === 'tailscale') {
         body.innerHTML = `
+            ${buildTailscaleStatusBannerHtml('ja')}
             <div class="guide-ts-steps">
                 <div class="guide-ts-step">
                     <span class="guide-step-num">1</span>
                     <div class="guide-ts-content">
-                        <h4>PC に Tailscale を入れて公開（初回のみ）</h4>
-                        <p><a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> にログインし、PC のターミナルで 1 回実行：</p>
+                        <h4>PC に Tailscale をインストール（初回のみ）</h4>
+                        <p>お使いの OS に合わせて公式コマンドを実行します（<a href="https://tailscale.com/download" target="_blank" rel="noopener">公式サイト</a>からも導入可）：</p>
                         <div class="guide-cmd-row">
                             <span class="guide-os-badge">Linux</span>
-                            <code>sudo tailscale serve --bg 8001</code>
-                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                            <code>curl -fsSL https://tailscale.com/install.sh | sh</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'curl -fsSL https://tailscale.com/install.sh | sh')" title="コピー"><i class="far fa-copy"></i></button>
                         </div>
                         <div class="guide-cmd-row">
                             <span class="guide-os-badge">Win</span>
-                            <code>tailscale serve --bg 8001</code>
-                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                            <code>winget install --id Tailscale.Tailscale -e</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'winget install --id Tailscale.Tailscale -e')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">macOS</span>
+                            <code>brew install --cask tailscale</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'brew install --cask tailscale')" title="コピー"><i class="far fa-copy"></i></button>
                         </div>
                     </div>
                 </div>
                 <div class="guide-ts-step">
                     <span class="guide-step-num">2</span>
                     <div class="guide-ts-content">
-                        <h4>スマホに Tailscale アプリを入れる</h4>
-                        <p>公式 <strong>Tailscale</strong> アプリ（iOS / Android）を入れ、PC と<strong>同じアカウント</strong>でログインして <strong>ON</strong> にする。</p>
+                        <h4>Tailscale にログイン（「Logged out」の解消）</h4>
+                        <p>Linux は下のコマンドを実行し、表示された URL をブラウザで開いてログインします。Windows / macOS はアプリを開いてログインします。</p>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">Linux</span>
+                            <code>sudo tailscale up</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale up')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
                     </div>
                 </div>
                 <div class="guide-ts-step">
                     <span class="guide-step-num">3</span>
                     <div class="guide-ts-content">
-                        <h4>表示された URL を開いてホーム画面に追加</h4>
-                        <p><code>https://&lt;PC名&gt;.&lt;tailnet&gt;.ts.net</code> を Safari / Chrome で開き、<strong>「ホーム画面に追加」</strong>でアプリ化完了。</p>
+                        <h4>ポート 8001 を HTTPS 公開（初回のみ）</h4>
+                        <p>ログイン完了後、PC のターミナルで 1 回実行すると専用 HTTPS URL が発行されます：</p>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">Linux</span>
+                            <code>sudo tailscale serve --bg 8001</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'sudo tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
+                        <div class="guide-cmd-row">
+                            <span class="guide-os-badge">Win/Mac</span>
+                            <code>tailscale serve --bg 8001</code>
+                            <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, 'tailscale serve --bg 8001')" title="コピー"><i class="far fa-copy"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="guide-ts-step">
+                    <span class="guide-step-num">4</span>
+                    <div class="guide-ts-content">
+                        <h4>スマホから接続してホーム画面に追加</h4>
+                        <p>公式 <strong>Tailscale</strong> アプリ（iOS / Android）を PC と<strong>同じアカウント</strong>でログインして <strong>ON</strong> にし、発行された <code>https://&lt;PC名&gt;.&lt;tailnet&gt;.ts.net</code> を開いて<strong>「ホーム画面に追加」</strong>します。</p>
                     </div>
                 </div>
             </div>
-            <div class="guide-mini-note"><i class="fas fa-lock"></i> 自分の端末専用・URL は PC/Docker 再起動後も固定です（外出中は PC をスリープしない設定にしてください）。</div>
+            <div class="guide-mini-note"><i class="fas fa-lock"></i> 設定完了後に <code>./start.sh</code>（Windows は <code>start.bat</code>）を再実行すると、上部のスマホ接続ステータスが自動で「接続可」に更新されます。</div>
         `;
         return;
     }
@@ -3967,6 +4027,133 @@ function renderGuideContent() {
                 <li><code>\\documentclass{jrsj}</code> は自動で <code>uplatex</code> に切り替わります。</li>
                 <li>スマホで編集した内容は PC のフォルダへ即座に保存されます。</li>
             </ul>
+        </div>
+    `;
+}
+
+let tailscaleStatusCache = {
+    state: 'unknown',
+    installed: null,
+    logged_in: false,
+    serve_enabled: false,
+    backend_state: '',
+    tailscale_ip: '',
+    https_url: '',
+    via_tailscale: false
+};
+
+async function refreshTailscaleStatus() {
+    try {
+        const res = await fetch('/api/tailscale/status', { cache: 'no-store' });
+        if (res.ok) {
+            tailscaleStatusCache = await res.json();
+        }
+    } catch (e) {
+        console.warn('Tailscale status check failed:', e);
+    }
+    renderTailscaleStatusButton();
+    const guideModal = document.getElementById('guide-modal');
+    if (guideModal && guideModal.style.display === 'block' && currentGuideTab === 'tailscale') {
+        renderGuideContent();
+    }
+}
+
+function renderTailscaleStatusButton() {
+    const btn = document.getElementById('tailscale-status-btn');
+    const label = document.getElementById('tailscale-status-label');
+    if (!btn || !label) return;
+
+    const st = tailscaleStatusCache || {};
+    const isEn = currentUiLang === 'en';
+    btn.classList.remove('ts-ready', 'ts-pending', 'ts-off', 'ts-unknown');
+
+    if (st.via_tailscale) {
+        btn.classList.add('ts-ready');
+        label.textContent = isEn ? 'Phone: Connected' : 'スマホ: 接続中';
+    } else if (st.state === 'ready') {
+        btn.classList.add('ts-ready');
+        label.textContent = isEn ? 'Phone: Ready' : 'スマホ: 接続可';
+    } else if (st.state === 'logged_in_no_serve') {
+        btn.classList.add('ts-pending');
+        label.textContent = isEn ? 'Phone: Setup Serve' : 'スマホ: 公開待ち';
+    } else if (st.state === 'logged_out') {
+        btn.classList.add('ts-pending');
+        label.textContent = isEn ? 'Phone: Logged out' : 'スマホ: 未ログイン';
+    } else if (st.state === 'not_installed') {
+        btn.classList.add('ts-off');
+        label.textContent = isEn ? 'Phone: Not Installed' : 'スマホ: 未導入';
+    } else {
+        btn.classList.add('ts-unknown');
+        label.textContent = isEn ? 'Phone: Setup' : 'スマホ: 未確認';
+    }
+}
+
+function buildTailscaleStatusBannerHtml(lang) {
+    const st = tailscaleStatusCache || {};
+    const isEn = lang === 'en';
+    let cls = 'ts-unknown';
+    let title = '';
+    let desc = '';
+    let urlRow = '';
+
+    const accessUrl = st.https_url || (st.tailscale_ip ? `http://${st.tailscale_ip}:8001` : '');
+    if (accessUrl) {
+        const safeUrl = escapeHtml(accessUrl);
+        const jsUrl = accessUrl.replace(/'/g, "\\'");
+        urlRow = `
+            <div class="guide-cmd-row" style="margin-top:4px;">
+                <span class="guide-os-badge">URL</span>
+                <code>${safeUrl}</code>
+                <button type="button" class="guide-copy-btn" onclick="copyGuideCommand(this, '${jsUrl}')" title="${isEn ? 'Copy' : 'コピー'}"><i class="far fa-copy"></i></button>
+            </div>
+        `;
+    }
+
+    if (st.via_tailscale || st.state === 'ready') {
+        cls = 'ts-ready';
+        title = isEn ? 'Accessible from Phone (Ready)' : 'スマホからアクセス可能です（公開中）';
+        desc = isEn
+            ? 'Tailscale HTTPS publishing is active. Open the URL below on your phone with Tailscale turned ON.'
+            : 'Tailscale の HTTPS 公開が有効です。スマホで Tailscale を ON にして下の URL を開いてください。';
+    } else if (st.state === 'logged_in_no_serve') {
+        cls = 'ts-pending';
+        title = isEn ? 'Logged in — HTTPS Serve Not Configured Yet' : 'Tailscale ログイン済み（HTTPS 公開が未設定）';
+        desc = isEn
+            ? 'Run Step 3 (tailscale serve --bg 8001) to publish HTTPS for PWA mode. Direct IP access may work if Tailscale is ON.'
+            : '下の Step 3（tailscale serve --bg 8001）を実行すると HTTPS でスマホから快適に利用できます。';
+    } else if (st.state === 'logged_out') {
+        cls = 'ts-pending';
+        title = isEn ? 'Not Accessible Yet (Tailscale Logged Out)' : 'まだアクセスできません（Tailscale 未ログイン）';
+        desc = isEn
+            ? 'Tailscale is installed but logged out. Complete Step 2 (tailscale up) and Step 3 (tailscale serve --bg 8001), then re-run start.sh / start.bat.'
+            : 'Tailscale は導入済みですが「Logged out」状態です。下の Step 2（ログイン）と Step 3（公開）を実行してください。';
+    } else if (st.state === 'not_installed') {
+        cls = 'ts-off';
+        title = isEn ? 'Not Accessible (Tailscale Not Installed)' : 'スマホ接続は未設定です（Tailscale 未導入）';
+        desc = isEn
+            ? 'Install Tailscale using Step 1 below to access this editor securely from your phone.'
+            : '下の Step 1 から Tailscale をインストールすると、外出先でもスマホから安全に編集できます。';
+    } else {
+        cls = 'ts-unknown';
+        title = isEn ? 'Status Not Detected Yet' : 'スマホ接続状態は未確認です';
+        desc = isEn
+            ? 'Start with ./start.sh or start.bat to detect host Tailscale status automatically, or follow the steps below.'
+            : './start.sh（または start.bat）から起動するとホスト側の Tailscale 状態を自動判定します。';
+    }
+
+    return `
+        <div class="ts-status-banner ${cls}">
+            <div class="ts-status-banner-head">
+                <div class="ts-status-banner-title">
+                    <i class="fas fa-mobile-screen-button"></i>
+                    <span>${title}</span>
+                </div>
+                <button type="button" class="ts-refresh-btn" onclick="refreshTailscaleStatus()">
+                    <i class="fas fa-rotate"></i> ${isEn ? 'Refresh' : '再確認'}
+                </button>
+            </div>
+            <div class="ts-status-banner-desc">${desc}</div>
+            ${urlRow}
         </div>
     `;
 }

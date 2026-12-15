@@ -8,7 +8,7 @@ import json
 import time
 import socket
 import select
-from fastapi import FastAPI, HTTPException, Body, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, Body, UploadFile, File, Form, Request
 import re
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -1589,6 +1589,52 @@ def test_git_ssh_connection():
     if "successfully authenticated" not in log:
         raise HTTPException(status_code=500, detail=log)
     return {"status": "success", "log": log, "ssh": get_ssh_status_payload()}
+
+
+@app.get("/api/tailscale/status")
+def get_tailscale_status(request: Request):
+    """ホスト側の Tailscale 接続・公開状態と現在のアクセス経路を返す。"""
+    status_file = os.path.join(ROOT_DIR, ".tailscale_status.json")
+    payload = {
+        "state": "unknown",
+        "installed": None,
+        "logged_in": False,
+        "serve_enabled": False,
+        "backend_state": "",
+        "tailscale_ip": "",
+        "https_url": "",
+        "os": "",
+        "checked_at": "",
+        "via_tailscale": False,
+    }
+    if os.path.isfile(status_file):
+        try:
+            with open(status_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                payload.update(data)
+        except Exception:
+            pass
+
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip()
+    hostname = host.split(":", 1)[0].lower()
+    is_ts_host = hostname.endswith(".ts.net") or bool(re.fullmatch(r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+", hostname))
+    if is_ts_host:
+        payload["via_tailscale"] = True
+        payload["installed"] = True
+        payload["logged_in"] = True
+        if hostname.endswith(".ts.net"):
+            payload["serve_enabled"] = True
+            if not payload.get("https_url"):
+                payload["https_url"] = f"https://{hostname}"
+            payload["state"] = "ready"
+        else:
+            if not payload.get("tailscale_ip"):
+                payload["tailscale_ip"] = hostname
+            if payload.get("state") in ("unknown", "not_installed", "logged_out"):
+                payload["state"] = "logged_in_no_serve"
+
+    return payload
 
 
 @app.get("/api/tool-update/check")

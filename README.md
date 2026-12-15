@@ -73,17 +73,36 @@ docker compose down
 
 ### 1. ホスト PC 側の準備（初回のみ）
 
-1. [Tailscale](https://tailscale.com/download) を PC（Linux / Windows）にインストールし、Google / GitHub / Apple などのアカウントでログインします。
-2. 通常通りコンテナを起動します（`docker compose up -d --build` または Windows なら `start.bat`）。
-3. **おすすめ（HTTPS 公開 / PWA 対応）**: PC のターミナルで以下を 1 回だけ実行すると、Tailscale の自分専用 HTTPS URL が発行されます。
+1. **Tailscale をインストール**します（[公式サイト](https://tailscale.com/download)のコマンド）：
    ```bash
-   # Linux の場合（権限が必要なため sudo を付ける）
-   sudo tailscale serve --bg 8001
+   # Linux (Ubuntu 等)
+   curl -fsSL https://tailscale.com/install.sh | sh
+
+   # Windows (PowerShell / コマンドプロンプト)
+   winget install --id Tailscale.Tailscale -e
+
+   # macOS (Homebrew)
+   brew install --cask tailscale
    ```
-   > Linux で今後 `sudo` なしで `tailscale` コマンドを使いたい場合は、一度だけ `sudo tailscale set --operator=$USER` を実行してください。Windows の場合は `sudo` 不要で `tailscale serve --bg 8001` を実行します。
-   実行後に表示される `https://<マシン名>.<tailnet名>.ts.net` がスマホ用 URL です。
-   > `tailscale serve` を使わない場合でも、`tailscale ip -4` で確認できる IP を使って `http://<Tailscale IP>:8001` でアクセスできます（ただし PWA の「ホーム画面に追加」やクリップボード機能は HTTPS の方が安定します）。
-4. 外出中にアクセスするため、ホスト PC の電源を入れたままにし、スリープしない設定にしておきます。
+2. **Tailscale にログイン**します（未ログインのままだと `Logged out.` となり公開できません）：
+   ```bash
+   # Linux の場合（表示された認証 URL をブラウザで開いてログイン）
+   sudo tailscale up
+   ```
+   > Windows / macOS の場合はインストールした Tailscale アプリを起動してログインしてください。
+3. コンテナを起動します（Ubuntu/Linux は `./start.sh`、Windows は `start.bat`）。
+4. **HTTPS 公開（PWA 対応・初回のみ）**: PC のターミナルで以下を 1 回だけ実行すると、Tailscale の自分専用 HTTPS URL が発行されます。
+   ```bash
+   # Linux の場合
+   sudo tailscale serve --bg 8001
+
+   # Windows / macOS の場合
+   tailscale serve --bg 8001
+   ```
+   > Linux で今後 `sudo` なしで `tailscale` コマンドを使いたい場合は、一度だけ `sudo tailscale set --operator=$USER` を実行してください。
+   実行後に表示される `https://<マシン名>.<tailnet名>.ts.net` がスマホ用 URL です。  
+   設定後に `./start.sh`（Windows は `start.bat`）を再実行すると、エディタ画面上部のスマホ接続ステータスが自動で「接続可」になります。
+5. 外出中にアクセスするため、ホスト PC の電源を入れたままにし、スリープしない設定にしておきます。
 
 ### 2. スマホ側の準備（初回のみ）
 

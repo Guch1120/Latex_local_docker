@@ -148,6 +148,23 @@ if not errorlevel 1 (
         if not defined TS_IP set "TS_IP=%%i"
     )
 )
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ts = Get-Command tailscale -ErrorAction SilentlyContinue;" ^
+  "$obj = [ordered]@{ state='not_installed'; installed=$false; logged_in=$false; serve_enabled=$false; backend_state=''; tailscale_ip=''; https_url=''; os='Windows'; checked_at=(Get-Date -Format o) };" ^
+  "if ($ts) {" ^
+  "  $obj.installed = $true;" ^
+  "  try { $st = (tailscale status --json 2>$null | ConvertFrom-Json); if ($st.BackendState) { $obj.backend_state = [string]$st.BackendState } } catch {}" ^
+  "  try { $ip = (tailscale ip -4 2>$null | Select-Object -First 1); if ($ip) { $obj.tailscale_ip = $ip.Trim() } } catch {}" ^
+  "  if ($obj.backend_state -eq 'Running' -or $obj.tailscale_ip) {" ^
+  "    $obj.logged_in = $true;" ^
+  "    $sv = (tailscale serve status 2>$null | Out-String);" ^
+  "    if ($sv -match '8001') {" ^
+  "      $obj.serve_enabled = $true; $obj.state = 'ready';" ^
+  "      if ($sv -match 'https://[A-Za-z0-9._-]+\.ts\.net[^\s]*') { $obj.https_url = $Matches[0] }" ^
+  "    } else { $obj.state = 'logged_in_no_serve' }" ^
+  "  } else { $obj.state = 'logged_out' }" ^
+  "};" ^
+  "$obj | ConvertTo-Json | Set-Content -Encoding UTF8 -Path '.tailscale_status.json'" >nul 2>&1
 
 echo.
 echo ============================================
