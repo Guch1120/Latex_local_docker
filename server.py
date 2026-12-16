@@ -1,5 +1,7 @@
 import os
 import gzip
+import signal
+import shlex
 import subprocess
 import tempfile
 import io
@@ -359,12 +361,19 @@ class CompileRequest(BaseModel):
     filename: str = "main.tex"
     source_filename: str | None = None
     line: int = 1
+    force: bool = False
+    timeout: int | None = None
 
 
 class GitConfigRequest(BaseModel):
     name: str = ""
     email: str = ""
     remote_url: str = ""
+    repository_path: str = ""
+
+
+class GitRepositoryRequest(BaseModel):
+    repository_path: str = "documents"
 
 
 class GitPathsRequest(BaseModel):
@@ -396,8 +405,12 @@ TOOL_UPSTREAM_URL = "https://github.com/Guch1120/Latex_local_docker.git"
 TOOL_UPDATE_DATA_DIR = "/var/lib/latex-editor"
 TOOL_UPDATE_GIT_DIR = os.path.join(TOOL_UPDATE_DATA_DIR, "upstream.git")
 TOOL_UPDATE_APPLIED_COMMIT_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "applied_commit")
+GIT_TARGET_DIR_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "git_target_dir")
+GIT_DISALLOWED_TOP_DIRS = {"static", "__pycache__", ".git", "readme_images", "templates"}
 TOOL_UPDATE_FILES = {
     ".dockerignore",
+    ".latexmkrc",
+    ".latexmkrc.platex",
     "Dockerfile",
     "HowToUse.md",
     "README.md",
@@ -427,9 +440,78 @@ codex_login_state = {
 codex_login_relay_started = False
 
 
-def git_command(*args: str) -> list[str]:
+def normalize_git_repo_relpath(rel_path: str) -> str:
+    """Git管理対象ディレクトリをプロジェクト配下の安全な相対パスへ正規化する。"""
+    raw = (rel_path or "").strip().replace("\\", "/").strip("/")
+    if not raw or raw == ".":
+        raise HTTPException(
+            status_code=400,
+            detail="ツール本体ルートは選択できません。documents や論文用サブフォルダを指定してください。"
+        )
+    full_path = resolve_project_path(raw)
+    normalized = os.path.relpath(full_path, ROOT_DIR).replace(os.sep, "/")
+    top_dir = normalized.split("/", 1)[0]
+    if normalized in ("", ".") or top_dir in GIT_DISALLOWED_TOP_DIRS or top_dir.startswith("."):
+        raise HTTPException(
+            status_code=400,
+            detail=f"システムフォルダ ({top_dir}) はGit対象に指定できません。"
+        )
+    return normalized
+
+
+def get_git_repo_relpath() -> str:
+    """保存済みのGit対象ディレクトリ相対パスを返す（既定: documents）。"""
+    try:
+        with open(GIT_TARGET_DIR_FILE, "r", encoding="utf-8") as f:
+            saved = f.read().strip()
+        if saved:
+            return normalize_git_repo_relpath(saved)
+    except (FileNotFoundError, HTTPException, OSError):
+        pass
+    return "documents"
+
+
+def set_git_repo_relpath(rel_path: str) -> str:
+    """Git対象ディレクトリを検証して永続領域へ保存する。"""
+    normalized = normalize_git_repo_relpath(rel_path)
+    os.makedirs(TOOL_UPDATE_DATA_DIR, exist_ok=True)
+    with open(GIT_TARGET_DIR_FILE, "w", encoding="utf-8") as f:
+        f.write(normalized + "\n")
+    return normalized
+
+
+def get_git_repo_dir() -> str:
+    """現在のGit対象ディレクトリの絶対パスを返す。"""
+    return resolve_project_path(get_git_repo_relpath())
+
+
+def list_git_candidate_directories() -> list[dict]:
+    """Git対象として選択可能なディレクトリ一覧（.gitの有無付き）を返す。"""
+    candidates: dict[str, bool] = {}
+    current_rel = get_git_repo_relpath()
+    candidates["documents"] = os.path.isdir(os.path.join(DOCUMENTS_DIR, ".git"))
+    candidates[current_rel] = os.path.isdir(os.path.join(resolve_project_path(current_rel), ".git"))
+    try:
+        with os.scandir(ROOT_DIR) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                name = entry.name
+                if name in GIT_DISALLOWED_TOP_DIRS or name.startswith("."):
+                    continue
+                candidates[name] = os.path.isdir(os.path.join(entry.path, ".git"))
+    except OSError:
+        pass
+    return [
+        {"path": path, "is_git": is_git}
+        for path, is_git in sorted(candidates.items(), key=lambda item: (not item[1], item[0]))
+    ]
+
+
+def git_command(*args: str, repo_dir: str | None = None) -> list[str]:
     """Bind mount の所有者が異なるコンテナ内でも文書リポジトリを許可する。"""
-    return ["git", "-c", f"safe.directory={DOCUMENTS_DIR}", *args]
+    target_dir = repo_dir or get_git_repo_dir()
+    return ["git", "-c", f"safe.directory={target_dir}", *args]
 
 
 def ensure_git_available() -> None:
@@ -445,13 +527,15 @@ def run_git(
     *args: str,
     check: bool = False,
     env: dict[str, str] | None = None,
-    timeout: int = 30
+    timeout: int = 30,
+    repo_dir: str | None = None
 ) -> subprocess.CompletedProcess:
-    """文書専用ディレクトリでGitコマンドを実行する。"""
+    """選択中のGit対象ディレクトリでGitコマンドを実行する。"""
+    target_dir = repo_dir or get_git_repo_dir()
     try:
         return subprocess.run(
-            git_command(*args),
-            cwd=DOCUMENTS_DIR,
+            git_command(*args, repo_dir=target_dir),
+            cwd=target_dir,
             capture_output=True,
             text=True,
             check=check,
@@ -460,17 +544,18 @@ def run_git(
         )
     finally:
         if args and args[0] in {"init", "config", "remote", "add", "reset", "commit", "pull", "checkout", "merge"}:
-            sync_root_owned_in_dir(DOCUMENTS_DIR, recursive=True)
+            sync_root_owned_in_dir(target_dir, recursive=True)
 
 
-def is_documents_repository() -> bool:
-    """documents自体がGit管理のルートであることを確認する。"""
-    if not os.path.isdir(DOCUMENTS_DIR):
+def is_documents_repository(repo_dir: str | None = None) -> bool:
+    """選択中の対象ディレクトリ自体がGit管理のルートであることを確認する。"""
+    target_dir = repo_dir or get_git_repo_dir()
+    if not os.path.isdir(target_dir):
         return False
-    result = run_git("rev-parse", "--show-toplevel")
+    result = run_git("rev-parse", "--show-toplevel", repo_dir=target_dir)
     return (
         result.returncode == 0
-        and os.path.realpath(result.stdout.strip()) == os.path.realpath(DOCUMENTS_DIR)
+        and os.path.realpath(result.stdout.strip()) == os.path.realpath(target_dir)
     )
 
 
@@ -488,7 +573,8 @@ def git_log_text(result: subprocess.CompletedProcess, fallback: str) -> str:
 
 
 def validate_git_paths(paths: list[str]) -> list[str]:
-    """ステージ対象をdocuments内の相対パスだけに制限する。"""
+    """ステージ対象を選択中リポジトリ内の相対パスだけに制限する。"""
+    repo_dir = get_git_repo_dir()
     normalized_paths = []
     for path in paths:
         normalized = os.path.normpath(path.strip())
@@ -500,8 +586,8 @@ def validate_git_paths(paths: list[str]) -> list[str]:
             or normalized.startswith(f"..{os.sep}")
         ):
             raise HTTPException(status_code=400, detail=f"Invalid Git path: {path}")
-        full_path = os.path.realpath(os.path.join(DOCUMENTS_DIR, normalized))
-        if os.path.commonpath([os.path.realpath(DOCUMENTS_DIR), full_path]) != os.path.realpath(DOCUMENTS_DIR):
+        full_path = os.path.realpath(os.path.join(repo_dir, normalized))
+        if os.path.commonpath([os.path.realpath(repo_dir), full_path]) != os.path.realpath(repo_dir):
             raise HTTPException(status_code=400, detail=f"Invalid Git path: {path}")
         normalized_paths.append(normalized.replace(os.sep, "/"))
     if not normalized_paths:
@@ -1286,50 +1372,342 @@ def resolve_synctex_page(target_full_path: str, source_full_path: str, target_li
     return 1
 
 
+COMPILE_TIMEOUT_SECONDS = 120
+
+
+def detect_compile_engine(latexmkrc_path: str) -> str:
+    """使用される latexmkrc から TeX エンジン名を返す。"""
+    if os.path.basename(latexmkrc_path) == ".latexmkrc.platex":
+        return "uplatex + dvipdfmx"
+    return "lualatex"
+
+
+def extract_compile_warnings(
+    stdout: str,
+    stderr: str,
+    tex_log: str,
+    extra_warnings: list[str] | None = None
+) -> list[str]:
+    """警告メッセージ（Overfull/Underfull・フォント代替・ICCプロファイル等）を抽出する。"""
+    warnings: list[str] = list(extra_warnings or [])
+    seen = set(warnings)
+
+    def add_warning(msg: str) -> None:
+        cleaned = msg.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            warnings.append(cleaned)
+
+    combined = "\n".join(part for part in (tex_log, stdout, stderr) if part)
+    warning_patterns = (
+        re.compile(r"^(Overfull \\[hv]box .+)$"),
+        re.compile(r"^(Underfull \\[hv]box .+)$"),
+        re.compile(r"^(LaTeX(?: Font)? Warning: .+)$"),
+        re.compile(r"^(Package [^\s]+ Warning: .+)$"),
+        re.compile(r"^(Class [^\s]+ Warning: .+)$"),
+        re.compile(r"^(dvipdfmx:warning: .+)$", re.IGNORECASE),
+        re.compile(r"^(Warning--.+)$"),
+    )
+    for line in combined.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        for pat in warning_patterns:
+            m = pat.match(stripped)
+            if m:
+                add_warning(m.group(1))
+                break
+        if len(warnings) >= 40:
+            break
+    return warnings
+
+
+def extract_compile_error_summary(
+    stdout: str,
+    stderr: str,
+    tex_log: str,
+    bib_log: str,
+    *,
+    timed_out: bool = False,
+    timeout_seconds: int = COMPILE_TIMEOUT_SECONDS,
+    pdf_error: str = ""
+) -> list[str]:
+    """コンパイル失敗時の主な原因行を要約して返す。"""
+    summary: list[str] = []
+    seen: set[str] = set()
+
+    def add_err(msg: str) -> None:
+        cleaned = msg.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            summary.append(cleaned)
+
+    if timed_out:
+        add_err(f"コンパイルがタイムアウトしました（上限 {timeout_seconds} 秒）。")
+    if pdf_error:
+        add_err(pdf_error)
+
+    # latexmk / stderr / biblog / tex_log の順で原因行を抽出
+    for text in (stderr, stdout, bib_log, tex_log):
+        if not text:
+            continue
+        lines = text.splitlines()
+        for idx, raw_line in enumerate(lines):
+            line = raw_line.strip()
+            if not line:
+                continue
+            if (
+                line.startswith("! ")
+                or "LaTeX Error:" in line
+                or "dvipdfmx:fatal:" in line
+                or "Fatal error occurred" in line
+                or "Rule '" in line and "failed" in line
+                or "Latexmk: Errors" in line
+                or "I couldn't open" in line
+                or "I found no \\" in line
+                or "ERROR -" in line
+                or re.search(r"error message[s]?\b", line, re.IGNORECASE)
+                or re.search(r"File `[^']+' not found", line)
+            ):
+                add_err(line)
+                # 直後に行番号 (l.123 ...) があれば併記
+                if idx + 1 < len(lines):
+                    nxt = lines[idx + 1].strip()
+                    if re.match(r"^l\.\d+", nxt):
+                        add_err(nxt)
+            if len(summary) >= 12:
+                return summary
+    return summary
+
+
+def format_combined_compile_log(
+    *,
+    status: str,
+    returncode: int | None,
+    engine: str,
+    latexmkrc_name: str,
+    cwd: str,
+    cmd_str: str,
+    duration_sec: float,
+    stdout: str,
+    stderr: str,
+    tex_log: str,
+    bib_log: str,
+    pdf_status_text: str,
+    error_summary: list[str]
+) -> str:
+    """latexmk・stderr・BibTeX・TeXログを上書きせず統合フォーマットする。"""
+    sections = [
+        f"Status: {status}",
+        f"Exit code: {returncode if returncode is not None else 'timeout'}",
+        f"Engine: {engine} (rc: {latexmkrc_name})",
+        f"Working directory: {cwd}",
+        f"Command: {cmd_str}",
+        f"Duration: {duration_sec:.2f}s",
+        f"PDF: {pdf_status_text}",
+    ]
+    if error_summary:
+        sections.append("\n===== Error Summary =====\n" + "\n".join(error_summary))
+    sections.append("\n===== latexmk stdout =====\n" + (stdout.strip() or "(empty)"))
+    sections.append("\n===== latexmk stderr =====\n" + (stderr.strip() or "(empty)"))
+    if bib_log.strip():
+        sections.append("\n===== BibTeX / Biber log (.blg) =====\n" + bib_log.strip())
+    if tex_log.strip():
+        sections.append("\n===== TeX log (.log) =====\n" + tex_log.strip())
+    return "\n".join(sections)
+
+
+def _snapshot_pdf(pdf_full_path: str) -> tuple[bool, int, int]:
+    """PDFの存在・更新時刻(ns)・サイズを取得する。"""
+    try:
+        st = os.stat(pdf_full_path)
+        return (True, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (False, 0, 0)
+
+
 @app.post("/api/compile")
 def compile_latex(request: CompileRequest = Body(...)):
-    """Compile specific tex file using latexmk."""
+    """Compile specific tex file using latexmk with full logging and timeout protection."""
     target_file = request.filename
     if not target_file.endswith('.tex'):
         raise HTTPException(status_code=400, detail="Only .tex files can be compiled")
     target_full_path = resolve_project_path(target_file)
+    if not os.path.isfile(target_full_path):
+        raise HTTPException(status_code=404, detail=f"TeX file not found: {target_file}")
 
+    target_dir = os.path.dirname(target_full_path) or ROOT_DIR
+    base_rel = target_file.rsplit('.', 1)[0]
+    pdf_path = base_rel + '.pdf'
+    log_path = base_rel + '.log'
+    blg_path = base_rel + '.blg'
+    pdf_full_path = resolve_project_path(pdf_path)
+    log_full_path = resolve_project_path(log_path)
+    blg_full_path = resolve_project_path(blg_path)
+
+    before_exists, before_mtime_ns, before_size = _snapshot_pdf(pdf_full_path)
+
+    latexmkrc_path = select_latexmkrc(target_full_path)
+    latexmkrc_name = os.path.basename(latexmkrc_path) if os.path.exists(latexmkrc_path) else "(default)"
+    engine = detect_compile_engine(latexmkrc_path)
+
+    cmd = ["latexmk"]
+    if engine == "uplatex + dvipdfmx":
+        cmd.append("-pdfdvi")
+    cmd.extend(["-synctex=1", "-cd", "-interaction=nonstopmode"])
+    if request.force:
+        cmd.append("-g")
+    if os.path.exists(latexmkrc_path):
+        cmd.extend(["-r", latexmkrc_path])
+    cmd.append(target_file)
+    cmd_str = shlex.join(cmd)
+
+    timeout_sec = COMPILE_TIMEOUT_SECONDS
+    if request.timeout is not None:
+        timeout_sec = max(1, min(int(request.timeout), 300))
+
+    start_time = time.monotonic()
+    timed_out = False
+    returncode: int | None = None
+    stdout_bytes = b""
+    stderr_bytes = b""
+
+    proc: subprocess.Popen | None = None
     try:
-        # -cd により対象 .tex のディレクトリ基準で画像や \input を解決する。
-        # documentclass に応じて lualatex / uplatex の設定を切り替える。
-        latexmkrc_path = select_latexmkrc(target_full_path)
-        cmd = ["latexmk", "-pdfdvi", "-synctex=1", "-cd", "-g", "-f", "-interaction=nonstopmode"]
-        if os.path.exists(latexmkrc_path):
-            cmd.extend(["-r", latexmkrc_path])
-        cmd.append(target_file)
-
-        result = subprocess.run(cmd, check=True, capture_output=True)
-
-        pdf_path = target_file.rsplit('.', 1)[0] + '.pdf'
-        log_path = target_file.rsplit('.', 1)[0] + '.log'
-        log_full_path = resolve_project_path(log_path)
-
-        page = 1
-        if request.line > 0:
-            source_file = request.source_filename or target_file
-            source_full_path = resolve_project_path(source_file)
-            page = resolve_synctex_page(target_full_path, source_full_path, request.line)
-
-        return {
-            "status": "success", 
-            "pdf_path": pdf_path,
-            "page": page,
-            "warnings": find_unsized_jpeg_includes(target_full_path)
-        }
-    except subprocess.CalledProcessError as e:
-        logs = (e.stdout + b"\n" + e.stderr).decode('utf-8', errors='replace')
-        log_path = target_file.rsplit('.', 1)[0] + '.log'
-        log_full_path = resolve_project_path(log_path)
-        if os.path.exists(log_full_path):
-            logs = read_text_file(log_full_path)
-        return {"status": "error", "logs": logs}
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(timeout=timeout_sec)
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            stdout_bytes = exc.stdout or b""
+            stderr_bytes = exc.stderr or b""
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                rem_out, rem_err = proc.communicate(timeout=5)
+                if rem_out:
+                    stdout_bytes += rem_out
+                if rem_err:
+                    stderr_bytes += rem_err
+            except Exception:
+                pass
     finally:
-        sync_root_owned_in_dir(os.path.dirname(target_full_path) or ROOT_DIR, recursive=False)
+        sync_root_owned_in_dir(target_dir, recursive=False)
+
+    duration_sec = round(time.monotonic() - start_time, 3)
+    stdout = stdout_bytes.decode("utf-8", errors="replace")
+    stderr = stderr_bytes.decode("utf-8", errors="replace")
+    tex_log = read_text_file(log_full_path) if os.path.isfile(log_full_path) else ""
+    bib_log = read_text_file(blg_full_path) if os.path.isfile(blg_full_path) else ""
+
+    after_exists, after_mtime_ns, after_size = _snapshot_pdf(pdf_full_path)
+    up_to_date = ("All targets" in stdout and "are up-to-date" in stdout) or ("Nothing to do" in stdout)
+    pdf_rebuilt = after_exists and (not before_exists or after_mtime_ns != before_mtime_ns or after_size != before_size)
+
+    jpeg_warnings = find_unsized_jpeg_includes(target_full_path)
+    warnings = extract_compile_warnings(stdout, stderr, tex_log, extra_warnings=jpeg_warnings)
+
+    pdf_error = ""
+    if not timed_out and returncode == 0:
+        if not after_exists:
+            pdf_error = f"latexmk は終了コード 0 で完了しましたが、PDF ({pdf_path}) が見つかりません。"
+        elif after_size == 0:
+            pdf_error = f"生成された PDF ({pdf_path}) のサイズが 0 バイトです。"
+        elif before_exists and not pdf_rebuilt and not up_to_date:
+            pdf_error = f"PDF ({pdf_path}) が新しく更新されていません（過去のPDFが残っている可能性があります）。"
+
+    if timed_out:
+        status = "timeout"
+    elif returncode == 0 and not pdf_error:
+        status = "success"
+    else:
+        status = "error"
+
+    if status == "success":
+        if up_to_date and not pdf_rebuilt:
+            pdf_status_text = f"up-to-date ({pdf_path}, {after_size} bytes)"
+        else:
+            pdf_status_text = f"generated ({pdf_path}, {after_size} bytes)"
+    elif after_exists:
+        pdf_status_text = f"stale previous PDF retained ({pdf_path}, {after_size} bytes)"
+    else:
+        pdf_status_text = "not generated"
+
+    error_summary = [] if status == "success" else extract_compile_error_summary(
+        stdout,
+        stderr,
+        tex_log,
+        bib_log,
+        timed_out=timed_out,
+        timeout_seconds=timeout_sec,
+        pdf_error=pdf_error,
+    )
+
+    combined_logs = format_combined_compile_log(
+        status=status,
+        returncode=returncode,
+        engine=engine,
+        latexmkrc_name=latexmkrc_name,
+        cwd=target_dir,
+        cmd_str=cmd_str,
+        duration_sec=duration_sec,
+        stdout=stdout,
+        stderr=stderr,
+        tex_log=tex_log,
+        bib_log=bib_log,
+        pdf_status_text=pdf_status_text,
+        error_summary=error_summary,
+    )
+
+    page = 1
+    if status == "success" and request.line > 0:
+        source_file = request.source_filename or target_file
+        source_full_path = resolve_project_path(source_file)
+        page = resolve_synctex_page(target_full_path, source_full_path, request.line)
+
+    response = {
+        "status": status,
+        "returncode": returncode,
+        "timed_out": timed_out,
+        "engine": engine,
+        "latexmkrc": latexmkrc_name,
+        "command": cmd_str,
+        "cwd": target_dir,
+        "duration_sec": duration_sec,
+        "warnings": warnings,
+        "warning_count": len(warnings),
+        "has_warnings": bool(warnings),
+        "error_summary": error_summary,
+        "stdout": stdout,
+        "stderr": stderr,
+        "tex_log": tex_log,
+        "bib_log": bib_log,
+        "logs": combined_logs,
+        "pdf_info": {
+            "path": pdf_path,
+            "exists": after_exists,
+            "size": after_size,
+            "rebuilt": pdf_rebuilt,
+            "up_to_date": up_to_date,
+            "previous_pdf_exists": before_exists and after_exists,
+        },
+    }
+    if status == "success":
+        response["pdf_path"] = pdf_path
+        response["page"] = page
+    return response
 
 @app.get("/api/log")
 def get_compile_log(filename: str):
@@ -1344,28 +1722,46 @@ def get_compile_log(filename: str):
 
 @app.get("/api/git/config")
 def get_git_config():
-    """文書専用Gitリポジトリの設定と利用状態を返す。"""
+    """選択中Gitリポジトリの設定と利用状態を返す。"""
     ensure_git_available()
-    os.makedirs(DOCUMENTS_DIR, exist_ok=True)
-    is_repository = is_documents_repository()
+    repo_rel = get_git_repo_relpath()
+    repo_dir = get_git_repo_dir()
+    os.makedirs(repo_dir, exist_ok=True)
+    sync_owner(repo_dir, include_parents=True)
+    is_repository = is_documents_repository(repo_dir)
     name, email, remote_url = "", "", ""
     if is_repository:
-        name = run_git("config", "user.name").stdout.strip()
-        email = run_git("config", "user.email").stdout.strip()
-        remote_url = run_git("remote", "get-url", "origin").stdout.strip()
+        name = run_git("config", "user.name", repo_dir=repo_dir).stdout.strip()
+        email = run_git("config", "user.email", repo_dir=repo_dir).stdout.strip()
+        remote_url = run_git("remote", "get-url", "origin", repo_dir=repo_dir).stdout.strip()
     return {
         "name": name,
         "email": email,
         "remote_url": remote_url,
         "is_repository": is_repository,
         "git_available": True,
-        "repository_path": "documents"
+        "repository_path": repo_rel,
+        "available_directories": list_git_candidate_directories()
     }
+
+
+@app.post("/api/git/repository")
+def select_git_repository(req: GitRepositoryRequest):
+    """Git操作の対象ディレクトリを切り替える。"""
+    ensure_git_available()
+    repo_rel = set_git_repo_relpath(req.repository_path)
+    repo_dir = resolve_project_path(repo_rel)
+    os.makedirs(repo_dir, exist_ok=True)
+    sync_owner(repo_dir, include_parents=True)
+    return get_git_config()
+
 
 @app.post("/api/git/config")
 def set_git_config(req: GitConfigRequest):
-    """文書専用リポジトリを初期化し、ユーザー情報とremoteを設定する。"""
+    """選択中ディレクトリをGitリポジトリとして初期化・設定する。"""
     ensure_git_available()
+    repo_rel = set_git_repo_relpath(req.repository_path) if req.repository_path.strip() else get_git_repo_relpath()
+    repo_dir = resolve_project_path(repo_rel)
     name = req.name.strip()
     email = req.email.strip()
     remote_url = req.remote_url.strip()
@@ -1379,16 +1775,21 @@ def set_git_config(req: GitConfigRequest):
     ):
         raise HTTPException(status_code=400, detail="GitHub repository URL is invalid")
     try:
-        os.makedirs(DOCUMENTS_DIR, exist_ok=True)
-        if not is_documents_repository():
-            run_git("init", check=True)
-        run_git("config", "user.name", name, check=True)
-        run_git("config", "user.email", email, check=True)
-        current_remote = run_git("remote", "get-url", "origin")
+        os.makedirs(repo_dir, exist_ok=True)
+        sync_owner(repo_dir, include_parents=True)
+        if not is_documents_repository(repo_dir):
+            run_git("init", check=True, repo_dir=repo_dir)
+        run_git("config", "user.name", name, check=True, repo_dir=repo_dir)
+        run_git("config", "user.email", email, check=True, repo_dir=repo_dir)
+        current_remote = run_git("remote", "get-url", "origin", repo_dir=repo_dir)
         if remote_url:
             action = "set-url" if current_remote.returncode == 0 else "add"
-            run_git("remote", action, "origin", remote_url, check=True)
-        return {"status": "success", "repository_path": "documents"}
+            run_git("remote", action, "origin", remote_url, check=True, repo_dir=repo_dir)
+        return {
+            "status": "success",
+            "repository_path": repo_rel,
+            "available_directories": list_git_candidate_directories()
+        }
     except subprocess.CalledProcessError as e:
         detail = (e.stderr or e.stdout or str(e)).strip()
         raise HTTPException(status_code=500, detail=detail)
@@ -1444,14 +1845,15 @@ def get_git_diff(path: str):
     if result.returncode not in (0, 1):
         raise HTTPException(status_code=500, detail=git_log_text(result, "Git diff failed"))
     diff = result.stdout
-    full_path = os.path.join(DOCUMENTS_DIR, normalized_path)
+    repo_dir = get_git_repo_dir()
+    full_path = os.path.join(repo_dir, normalized_path)
     if not diff and os.path.isfile(full_path):
         untracked_result = subprocess.run(
             [
-                "git", "-c", f"safe.directory={DOCUMENTS_DIR}",
+                "git", "-c", f"safe.directory={repo_dir}",
                 "diff", "--no-index", "--no-color", "--", "/dev/null", normalized_path
             ],
-            cwd=DOCUMENTS_DIR,
+            cwd=repo_dir,
             capture_output=True,
             text=True
         )
@@ -1470,9 +1872,10 @@ def stage_git_paths(request: GitPathsRequest):
     """選択された変更だけをステージする。"""
     require_documents_repository()
     paths = validate_git_paths(request.paths)
+    repo_dir = get_git_repo_dir()
     deleted_paths = [
         path for path in paths
-        if not os.path.exists(os.path.join(DOCUMENTS_DIR, path))
+        if not os.path.exists(os.path.join(repo_dir, path))
     ]
     result = run_git("add", "--", *paths)
     if result.returncode != 0:

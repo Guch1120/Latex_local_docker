@@ -180,6 +180,7 @@
                             <span id="main-file-label">(未設定)</span>
                         </label>
                         <button onclick="compileLatex()" id="compile-btn" data-tip="compile"><i class="fas fa-play"></i> コンパイル</button>
+                        <button onclick="toggleBuildLogPanel()" id="build-log-toggle-btn" title="直近のビルドログを表示"><i class="fas fa-terminal"></i> <span id="build-log-badge">ログ</span></button>
                     </div>
                 </div>
             </div>
@@ -242,6 +243,8 @@
                         <li><strong>数式エラー:</strong> <code>$</code> の閉じ忘れや、<code>&</code> や <code>\\</code> の記述ミスがないか確認してください。</li>
                     </ul>
                 </div>
+                <div id="compile-summary" class="compile-summary" style="display: none;"></div>
+                <div id="compile-details" class="compile-details" style="display: none;"></div>
                 <pre id="log-content"></pre>
             </div>
         </div>
@@ -263,6 +266,10 @@
                 </button>
             </div>
             <div id="preview-panel" class="preview-panel active">
+            <div id="stale-pdf-banner" class="stale-pdf-banner" style="display: none;">
+                <i class="fas fa-triangle-exclamation"></i>
+                <span>最新のコンパイルに失敗したため、前回のPDFを表示しています。</span>
+            </div>
             <iframe id="pdf-preview" src=""></iframe>
             <div id="mobile-pdf-viewer" class="mobile-pdf-viewer">
                 <div class="mobile-pdf-toolbar">
@@ -471,7 +478,15 @@
             <div class="modal-body">
                 <div id="git-setup-panel" class="modal-inputs">
                     <p id="git-config-status" class="modal-status"></p>
-                    <p class="modal-tip">論文ファイルは <strong>documents/</strong> に保存してください。このフォルダだけを独立したプライベートリポジトリとして設定します。</p>
+                    <p class="modal-tip">Git 管理する対象ディレクトリを選択または入力してください（例: <strong>documents</strong> や <strong>Paper_2026</strong> など）。</p>
+                    <div class="input-group" style="margin-top: 10px;">
+                        <label>対象ディレクトリ</label>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <select id="git-repo-select" onchange="onGitRepoSelectChange(this.value)" style="flex: 1;"></select>
+                            <button type="button" class="secondary-btn" onclick="switchGitRepositoryFromSetup()">このフォルダを開く</button>
+                        </div>
+                        <input type="text" id="git-repo-path" placeholder="documents" style="margin-top: 6px;">
+                    </div>
                     <div class="input-group" style="margin-top: 10px;">
                         <label>ユーザー名</label>
                         <input type="text" id="git-user-name" placeholder="John Doe">
@@ -490,8 +505,10 @@
                     <button class="primary-btn" onclick="saveGitConfig()">設定を保存</button>
                 </div>
                 <div id="git-source-panel" style="display: none;">
-                    <div class="git-source-summary">
-                        <div>
+                    <div class="git-source-summary" style="flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <label for="git-active-repo-select" style="font-size: 12px; color: var(--text-muted);">対象:</label>
+                            <select id="git-active-repo-select" onchange="changeGitRepository(this.value)" style="padding: 3px 6px; border-radius: 4px;"></select>
                             <strong id="git-branch-label">branch: -</strong>
                             <span id="git-sync-label"></span>
                         </div>

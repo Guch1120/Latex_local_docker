@@ -511,10 +511,19 @@ body.sidebar-collapsed .sidebar-toggle {
 
 #log-container {
     max-height: 50vh;
+    overflow-y: auto;
+    flex: 0 0 auto;
     background-color: #020617;
     border-top: 1px solid var(--border);
     display: none;
     flex-direction: column;
+}
+
+#log-container .log-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background-color: #0f172a;
 }
 
 .preview-container {
@@ -2582,4 +2591,107 @@ body.sidebar-collapsed .sidebar-toggle {
 
 .ts-refresh-btn:hover {
     background: rgba(255, 255, 255, 0.16);
+}
+
+/* Compile summary, collapsible detailed logs, and stale PDF banner */
+.stale-pdf-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: rgba(245, 158, 11, 0.18);
+    border-bottom: 1px solid rgba(251, 191, 36, 0.5);
+    color: #fde68a;
+    font-size: 12px;
+    font-weight: 600;
+    flex: 0 0 auto;
+}
+
+.compile-summary {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.compile-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.compile-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+.compile-badge.ok { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.45); }
+.compile-badge.warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.45); }
+.compile-badge.err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.45); }
+
+.compile-meta-chip {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: rgba(148, 163, 184, 0.1);
+    padding: 2px 7px;
+    border-radius: 4px;
+}
+
+.compile-summary-block {
+    margin-top: 6px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    font-family: 'Fira Code', monospace;
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.compile-summary-block.err {
+    background: rgba(239, 68, 68, 0.12);
+    border-left: 3px solid #ef4444;
+    color: #fecaca;
+}
+.compile-summary-block.warn {
+    background: rgba(245, 158, 11, 0.12);
+    border-left: 3px solid #f59e0b;
+    color: #fde68a;
+}
+
+.compile-details {
+    padding: 8px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.compile-details details {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.55);
+}
+
+.compile-details summary {
+    cursor: pointer;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-main);
+    user-select: none;
+}
+
+.compile-details pre {
+    margin: 0;
+    padding: 8px 10px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
 }

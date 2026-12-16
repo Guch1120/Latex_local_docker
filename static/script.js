@@ -1274,9 +1274,136 @@ async function saveFile(silent = false) {
     }
 }
 
-async function compileLatex() {
-    if (isCompiling) return;
+let lastCompileResult = null;
+let pendingCompileAfterCurrent = false;
+
+function renderCompileResultPanel(data) {
+    lastCompileResult = data;
+    const summaryEl = document.getElementById('compile-summary');
+    const detailsEl = document.getElementById('compile-details');
+    const logContent = document.getElementById('log-content');
+    const badgeEl = document.getElementById('build-log-badge');
+
+    const status = data.status || 'error';
+    const warnCount = Number(data.warning_count || (Array.isArray(data.warnings) ? data.warnings.length : 0));
+    const exitText = data.timed_out ? 'timeout' : (data.returncode !== undefined && data.returncode !== null ? data.returncode : '-');
+    const durationText = typeof data.duration_sec === 'number' ? `${data.duration_sec.toFixed(2)}s` : '-';
+    const engineText = data.engine || '-';
+    const rcText = data.latexmkrc || '-';
+
+    if (badgeEl) {
+        if (status === 'timeout') badgeEl.textContent = 'ログ (Timeout)';
+        else if (status !== 'success') badgeEl.textContent = 'ログ (Error)';
+        else if (warnCount > 0) badgeEl.textContent = `ログ (警告 ${warnCount})`;
+        else badgeEl.textContent = 'ログ (OK)';
+    }
+
+    if (summaryEl) {
+        let badgeCls = 'ok';
+        let badgeLabel = 'コンパイル成功';
+        if (status === 'timeout') {
+            badgeCls = 'err';
+            badgeLabel = 'タイムアウト';
+        } else if (status !== 'success') {
+            badgeCls = 'err';
+            badgeLabel = 'コンパイル失敗';
+        } else if (warnCount > 0) {
+            badgeCls = 'warn';
+            badgeLabel = `警告付き成功 (${warnCount}件)`;
+        }
+
+        const pdfInfo = data.pdf_info || {};
+        let pdfChip = '';
+        if (status === 'success') {
+            pdfChip = pdfInfo.up_to_date && !pdfInfo.rebuilt
+                ? `PDF: 最新 (${pdfInfo.size || 0}B)`
+                : `PDF: 生成済み (${pdfInfo.size || 0}B)`;
+        } else if (pdfInfo.previous_pdf_exists) {
+            pdfChip = 'PDF: 前回の結果を保持';
+        } else {
+            pdfChip = 'PDF: 未生成';
+        }
+
+        let html = `
+            <div class="compile-meta-row">
+                <span class="compile-badge ${badgeCls}">${escapeHtml(badgeLabel)}</span>
+                <span class="compile-meta-chip">終了コード: ${escapeHtml(String(exitText))}</span>
+                <span class="compile-meta-chip">エンジン: ${escapeHtml(engineText)} (${escapeHtml(rcText)})</span>
+                <span class="compile-meta-chip">時間: ${escapeHtml(durationText)}</span>
+                <span class="compile-meta-chip">${escapeHtml(pdfChip)}</span>
+            </div>
+        `;
+        if (Array.isArray(data.error_summary) && data.error_summary.length) {
+            html += `<div class="compile-summary-block err"><strong>エラー概要</strong>\n${escapeHtml(data.error_summary.join('\n'))}</div>`;
+        }
+        if (Array.isArray(data.warnings) && data.warnings.length) {
+            const previewWarnings = data.warnings.slice(0, 8).join('\n');
+            const more = data.warnings.length > 8 ? `\n... 他 ${data.warnings.length - 8} 件` : '';
+            html += `<div class="compile-summary-block warn"><strong>警告概要 (${data.warnings.length}件)</strong>\n${escapeHtml(previewWarnings + more)}</div>`;
+        }
+        summaryEl.innerHTML = html;
+        summaryEl.style.display = 'block';
+    }
+
+    if (detailsEl) {
+        const isError = status !== 'success';
+        const latexmkText = [
+            data.command ? `$ ${data.command}` : '',
+            data.cwd ? `(cwd: ${data.cwd})` : '',
+            '',
+            '--- stdout ---',
+            (data.stdout || '').trim() || '(empty)',
+            '',
+            '--- stderr ---',
+            (data.stderr || '').trim() || '(empty)'
+        ].join('\n');
+
+        let detailsHtml = `
+            <details ${isError ? 'open' : ''}>
+                <summary>latexmk 実行ログ（コマンド / stdout / stderr）</summary>
+                <pre>${escapeHtml(latexmkText)}</pre>
+            </details>
+        `;
+        if (data.bib_log && data.bib_log.trim()) {
+            detailsHtml += `
+                <details ${isError ? 'open' : ''}>
+                    <summary>BibTeX / Biber ログ (.blg)</summary>
+                    <pre>${escapeHtml(data.bib_log.trim())}</pre>
+                </details>
+            `;
+        }
+        if (data.tex_log && data.tex_log.trim()) {
+            detailsHtml += `
+                <details>
+                    <summary>TeX エンジンログ (.log)</summary>
+                    <pre>${escapeHtml(data.tex_log.trim())}</pre>
+                </details>
+            `;
+        }
+        detailsEl.innerHTML = detailsHtml;
+        detailsEl.style.display = 'flex';
+    }
+
+    if (logContent) {
+        logContent.textContent = data.logs || '';
+        logContent.style.display = 'none';
+    }
+}
+
+function toggleBuildLogPanel() {
+    const logContainer = document.getElementById('log-container');
+    if (!logContainer) return;
+    const isHidden = logContainer.style.display === 'none' || logContainer.style.display === '';
+    logContainer.style.display = isHidden ? 'block' : 'none';
+}
+
+async function compileLatex(options = {}) {
+    if (isCompiling) {
+        pendingCompileAfterCurrent = true;
+        return;
+    }
     isCompiling = true;
+    pendingCompileAfterCurrent = false;
 
     const btn = document.getElementById('compile-btn');
     const logArea = document.getElementById('log-content');
@@ -1303,7 +1430,7 @@ async function compileLatex() {
 
     setCompileButtonState('compiling');
     btn.disabled = true;
-    logArea.textContent = 'Compiling...';
+    if (logArea) logArea.textContent = 'Compiling...';
 
     try {
         const res = await fetch('/api/compile', {
@@ -1312,28 +1439,23 @@ async function compileLatex() {
             body: JSON.stringify({
                 filename: targetFile,
                 source_filename: sourceFile,
-                line: cursorLine
+                line: cursorLine,
+                force: Boolean(options.force)
             })
         });
         const data = await res.json();
 
         btn.disabled = false;
-        const logContent = document.getElementById('log-content');
         const tsGuide = document.getElementById('troubleshooting-guide');
-        
+        const logContainer = document.getElementById('log-container');
+        const staleBanner = document.getElementById('stale-pdf-banner');
+
+        renderCompileResultPanel(data);
+
         if (data.status === 'success') {
             setCompileButtonState('compiled');
-            const logContainer = document.getElementById('log-container');
-            if (data.warnings && data.warnings.length) {
-                logContent.textContent = data.warnings.join('\n\n');
-                logContent.className = '';
-                if (logContainer) logContainer.style.display = 'block';
-            } else {
-                logContent.textContent = '';
-                logContent.className = '';
-                if (logContainer) logContainer.style.display = 'none';
-            }
             if (tsGuide) tsGuide.style.display = 'none';
+            if (staleBanner) staleBanner.style.display = 'none';
             if (data.pdf_path) {
                 const pageHash = data.page ? `#page=${data.page}` : '';
                 const pdfUrl = `/pdf?file=${encodeURIComponent(data.pdf_path)}&t=${new Date().getTime()}${pageHash}`;
@@ -1345,12 +1467,11 @@ async function compileLatex() {
             }
         } else {
             setCompileButtonState('error');
-            logContent.textContent = data.logs || 'Compilation failed.';
-            logContent.className = 'error';
             if (tsGuide) tsGuide.style.display = 'block';
-            const logContainer = document.getElementById('log-container');
-            if (logContainer.style.display === 'none' || logContainer.style.display === '') {
-                logContainer.style.display = 'block';
+            if (logContainer) logContainer.style.display = 'block';
+            if (staleBanner) {
+                const hasPrev = Boolean(data.pdf_info && data.pdf_info.previous_pdf_exists);
+                staleBanner.style.display = hasPrev ? 'flex' : 'none';
             }
         }
     } catch (e) {
@@ -1359,6 +1480,10 @@ async function compileLatex() {
         alert('Error compiling: ' + e);
     } finally {
         isCompiling = false;
+        if (pendingCompileAfterCurrent) {
+            pendingCompileAfterCurrent = false;
+            setTimeout(() => compileLatex(), 150);
+        }
     }
 }
 
@@ -1420,16 +1545,19 @@ function toggleLogs() {
 }
 
 async function copyLogs() {
-    const text = document.getElementById('log-content').textContent;
+    const text = (lastCompileResult && lastCompileResult.logs)
+        || document.getElementById('log-content')?.textContent
+        || '';
     if (!text) return;
     try {
         await navigator.clipboard.writeText(text);
     } catch (e) {
-        const range = document.createRange();
-        range.selectNodeContents(document.getElementById('log-content'));
-        const selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
     }
 }
 
@@ -1779,6 +1907,17 @@ function relativePath(fromDirectory, targetPath) {
     return [...fromParts.map(() => '..'), ...targetParts].join('/');
 }
 
+function escapeLatexCaption(text) {
+    return String(text || '').replace(/([_&#%$])/g, '\\$1');
+}
+
+function sanitizeLatexLabel(name) {
+    return String(name || '')
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9_-]/g, '-')
+        .replace(/^-+|-+$/g, '') || 'image';
+}
+
 function insertImageCode(imagePath) {
     if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
         alert('画像を挿入するTeXファイルを開いてください。');
@@ -1786,8 +1925,9 @@ function insertImageCode(imagePath) {
     }
     const texPath = relativePath(getCurrentFileDirectory(), imagePath);
     const filename = imagePath.split('/').pop();
-    const label = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
-    const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth,height=0.75\\textheight,keepaspectratio]{${texPath}}\n    \\caption{${filename}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
+    const captionText = escapeLatexCaption(filename);
+    const label = sanitizeLatexLabel(filename);
+    const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth,height=0.75\\textheight,keepaspectratio]{${texPath}}\n    \\caption{${captionText}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
     editor.getDoc().replaceRange(texCode, editor.getDoc().getCursor());
     editor.focus();
 }
@@ -1914,6 +2054,10 @@ async function insertSideBySide(input) {
 
     const file1Name = data1.filename || file1.name;
     const file2Name = data2.filename || file2.name;
+    const file1Caption = escapeLatexCaption(file1Name);
+    const file2Caption = escapeLatexCaption(file2Name);
+    const file1Label = sanitizeLatexLabel(file1Name);
+    const file2Label = sanitizeLatexLabel(file2Name);
     const file1Path = relativePath(getCurrentFileDirectory(), data1.path);
     const file2Path = relativePath(getCurrentFileDirectory(), data2.path);
     const texCode = `
@@ -1921,15 +2065,15 @@ async function insertSideBySide(input) {
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
     \\includegraphics[width=\\linewidth,height=0.45\\textheight,keepaspectratio]{${file1Path}}
-    \\caption{${file1Name}}
-    \\label{fig:${file1Name}}
+    \\caption{${file1Caption}}
+    \\label{fig:${file1Label}}
   \\end{minipage}
   \\hfill
   \\begin{minipage}[b]{0.45\\linewidth}
     \\centering
     \\includegraphics[width=\\linewidth,height=0.45\\textheight,keepaspectratio]{${file2Path}}
-    \\caption{${file2Name}}
-    \\label{fig:${file2Name}}
+    \\caption{${file2Caption}}
+    \\label{fig:${file2Label}}
   \\end{minipage}
 \\end{figure}
 `;
@@ -2363,6 +2507,88 @@ function insertNewPage() {
     insertText("\\newpage\n");
 }
 
+function populateGitRepoSelectors(currentPath, directories) {
+    const dirs = Array.isArray(directories) ? directories : [];
+    const repoPathInput = document.getElementById('git-repo-path');
+    if (repoPathInput) repoPathInput.value = currentPath || 'documents';
+
+    ['git-repo-select', 'git-active-repo-select'].forEach((id) => {
+        const select = document.getElementById(id);
+        if (!select) return;
+        select.innerHTML = '';
+        const seen = new Set();
+        dirs.forEach((item) => {
+            const p = typeof item === 'string' ? item : item.path;
+            const isGit = typeof item === 'object' && item.is_git;
+            if (!p || seen.has(p)) return;
+            seen.add(p);
+            const opt = document.createElement('option');
+            opt.value = p;
+            opt.textContent = isGit ? `${p}/ (Git管理済み)` : `${p}/`;
+            select.appendChild(opt);
+        });
+        if (currentPath && !seen.has(currentPath)) {
+            const opt = document.createElement('option');
+            opt.value = currentPath;
+            opt.textContent = `${currentPath}/`;
+            select.appendChild(opt);
+        }
+        select.value = currentPath || 'documents';
+    });
+}
+
+function onGitRepoSelectChange(value) {
+    const repoPathInput = document.getElementById('git-repo-path');
+    if (repoPathInput && value) repoPathInput.value = value;
+}
+
+async function applyGitConfigResponse(data) {
+    gitIsRepository = Boolean(data.is_repository);
+    populateGitRepoSelectors(data.repository_path || 'documents', data.available_directories || []);
+    document.getElementById('git-user-name').value = data.name || '';
+    document.getElementById('git-user-email').value = data.email || '';
+    document.getElementById('git-remote-url').value = data.remote_url || '';
+    document.getElementById('git-config-status').textContent =
+        data.is_repository
+            ? `${data.repository_path}/ はGitリポジトリとして設定済みです`
+            : `${data.repository_path}/ を保存時に初期化します`;
+    if (gitIsRepository) {
+        showGitSourcePanel();
+        await loadGitStatus();
+    } else {
+        showGitSetupPanel(false);
+    }
+}
+
+async function changeGitRepository(repositoryPath) {
+    const target = (repositoryPath || '').trim();
+    if (!target) return;
+    document.getElementById('git-config-status').textContent = `${target}/ に切り替えています...`;
+    try {
+        const res = await fetch('/api/git/repository', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ repository_path: target })
+        });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || '対象ディレクトリを切り替えられませんでした。');
+        showGitLog(`Git対象ディレクトリを ${data.repository_path}/ に切り替えました。`);
+        await applyGitConfigResponse(data);
+    } catch (e) {
+        document.getElementById('git-config-status').textContent = `エラー: ${e.message}`;
+        showGitLog(`対象ディレクトリの切り替えに失敗しました。\n${e.message}`, true);
+    }
+}
+
+async function switchGitRepositoryFromSetup() {
+    const target = (document.getElementById('git-repo-path')?.value || '').trim();
+    if (!target) {
+        document.getElementById('git-config-status').textContent = '対象ディレクトリを入力してください。';
+        return;
+    }
+    await changeGitRepository(target);
+}
+
 async function showGitConfigModal() {
     document.getElementById('git-config-modal').style.display = 'block';
     document.getElementById('git-config-status').textContent = '設定を読み込んでいます...';
@@ -2371,20 +2597,7 @@ async function showGitConfigModal() {
         const res = await fetch('/api/git/config');
         const data = await readResponseData(res);
         if (!res.ok) throw new Error(data.detail || '設定を読み込めませんでした。');
-        gitIsRepository = Boolean(data.is_repository);
-        document.getElementById('git-user-name').value = data.name || '';
-        document.getElementById('git-user-email').value = data.email || '';
-        document.getElementById('git-remote-url').value = data.remote_url || '';
-        document.getElementById('git-config-status').textContent =
-            data.is_repository
-                ? `${data.repository_path}/ はGitリポジトリとして設定済みです`
-                : `${data.repository_path}/ を保存時に初期化します`;
-        if (gitIsRepository) {
-            showGitSourcePanel();
-            await loadGitStatus();
-        } else {
-            showGitSetupPanel(false);
-        }
+        await applyGitConfigResponse(data);
     } catch (e) {
         document.getElementById('git-config-status').textContent = `エラー: ${e.message}`;
         showGitSetupPanel(false);
@@ -2409,6 +2622,7 @@ function showGitSourcePanel() {
 }
 
 async function saveGitConfig() {
+    const repository_path = (document.getElementById('git-repo-path')?.value || '').trim();
     const name = document.getElementById('git-user-name').value.trim();
     const email = document.getElementById('git-user-email').value.trim();
     const remote_url = document.getElementById('git-remote-url').value.trim();
@@ -2418,13 +2632,14 @@ async function saveGitConfig() {
         const res = await fetch('/api/git/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, email, remote_url })
+            body: JSON.stringify({ repository_path, name, email, remote_url })
         });
         const data = await readResponseData(res);
         if (res.ok) {
             gitIsRepository = true;
-            document.getElementById('git-config-status').textContent = 'Git設定を保存しました。';
-            showGitLog('Git初期設定を保存しました。');
+            populateGitRepoSelectors(data.repository_path || repository_path || 'documents', data.available_directories || []);
+            document.getElementById('git-config-status').textContent = `${data.repository_path}/ のGit設定を保存しました。`;
+            showGitLog(`${data.repository_path}/ のGit設定を保存しました。`);
             showGitSourcePanel();
             await loadGitStatus();
         } else {
