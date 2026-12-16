@@ -26,7 +26,15 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 ROOT_DIR = os.path.abspath(".")
 EXCLUDED_DIRS = {"static", "__pycache__", ".git"}
 EXCLUDED_FILES = {"server.py", "Dockerfile", "docker-compose.yml"}
-STATIC_CACHE_BUSTER = str(int(time.time()))
+def get_static_cache_buster() -> str:
+    """static 配下の主要アセットの更新時刻からキャッシュバスターを動的生成する。"""
+    mtimes = []
+    for rel in ("static/script.js", "static/style.css", "static/index.html"):
+        try:
+            mtimes.append(int(os.stat(os.path.join(ROOT_DIR, rel)).st_mtime))
+        except OSError:
+            pass
+    return str(max(mtimes)) if mtimes else str(int(time.time()))
 
 
 def _detect_host_owner() -> tuple[int, int] | None:
@@ -160,8 +168,8 @@ class RenameFileRequest(BaseModel):
 @app.get("/")
 def read_root():
     with open("static/index.html", "r", encoding="utf-8") as f:
-        html = f.read().replace("__STATIC_CACHE_BUSTER__", STATIC_CACHE_BUSTER)
-    return HTMLResponse(html)
+        html = f.read().replace("__STATIC_CACHE_BUSTER__", get_static_cache_buster())
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/manifest.json")

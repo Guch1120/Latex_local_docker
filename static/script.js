@@ -3634,7 +3634,14 @@ async function renderMobilePdf(url, targetPage = 1) {
     if (pageInfoEl) pageInfoEl.textContent = 'Loading...';
 
     try {
-        const loadingTask = pdfjsLib.getDocument(cleanUrl);
+        const pdfjsAssetsBase = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174';
+        const loadingTask = pdfjsLib.getDocument({
+            url: cleanUrl,
+            cMapUrl: `${pdfjsAssetsBase}/cmaps/`,
+            cMapPacked: true,
+            standardFontDataUrl: `${pdfjsAssetsBase}/standard_fonts/`,
+            useSystemFonts: true
+        });
         const pdf = await loadingTask.promise;
         if (token !== mobilePdfState.renderToken) return;
 
