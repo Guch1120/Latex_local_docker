@@ -1846,10 +1846,53 @@ def compile_latex(request: CompileRequest = Body(...)):
     stdout = stdout_bytes.decode("utf-8", errors="replace")
     stderr = stderr_bytes.decode("utf-8", errors="replace")
     tex_log = read_text_file(log_full_path) if os.path.isfile(log_full_path) else ""
+
+    up_to_date = ("All targets" in stdout and "are up-to-date" in stdout) or ("Nothing to do" in stdout)
+    has_unresolved_refs = bool(re.search(
+        r"Citation `[^']+' .* undefined|There were undefined references|Rerun to get",
+        tex_log
+    ))
+
+    # up-to-date 判定でも .log に未解決の引用・参照が残っている場合は -g で強制再実行して解決する
+    if not timed_out and returncode == 0 and up_to_date and has_unresolved_refs and "-g" not in cmd:
+        force_cmd = list(cmd)
+        insert_idx = force_cmd.index("-interaction=nonstopmode") + 1
+        force_cmd.insert(insert_idx, "-g")
+        cmd = force_cmd
+        cmd_str = shlex.join(cmd)
+        retry_start = time.monotonic()
+        try:
+            proc2 = subprocess.Popen(
+                cmd,
+                cwd=ROOT_DIR,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            try:
+                out2, err2 = proc2.communicate(timeout=timeout_sec)
+                returncode = proc2.returncode
+                stdout_bytes = out2
+                stderr_bytes = err2
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                stdout_bytes = exc.stdout or b""
+                stderr_bytes = exc.stderr or b""
+                try:
+                    os.killpg(proc2.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        finally:
+            sync_root_owned_in_dir(target_dir, recursive=False)
+        duration_sec = round(duration_sec + (time.monotonic() - retry_start), 3)
+        stdout = stdout_bytes.decode("utf-8", errors="replace")
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        tex_log = read_text_file(log_full_path) if os.path.isfile(log_full_path) else ""
+        up_to_date = ("All targets" in stdout and "are up-to-date" in stdout) or ("Nothing to do" in stdout)
+
     bib_log = read_text_file(blg_full_path) if os.path.isfile(blg_full_path) else ""
 
     after_exists, after_mtime_ns, after_size = _snapshot_pdf(pdf_full_path)
-    up_to_date = ("All targets" in stdout and "are up-to-date" in stdout) or ("Nothing to do" in stdout)
     pdf_rebuilt = after_exists and (not before_exists or after_mtime_ns != before_mtime_ns or after_size != before_size)
 
     jpeg_warnings = find_unsized_jpeg_includes(target_full_path)
