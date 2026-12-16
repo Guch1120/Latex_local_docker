@@ -259,6 +259,9 @@
                 <button id="preview-mode-codex-btn" class="preview-mode-btn" onclick="showCodexPanel()" data-tip="codexTab">
                     <i class="fas fa-robot"></i> <span data-i18n="tabCodex">Codex</span>
                 </button>
+                <button type="button" id="print-pdf-btn" class="preview-print-btn" onclick="showPrintModal()" title="PDFを印刷（IP指定 / 端末印刷）">
+                    <i class="fas fa-print"></i> <span>印刷</span>
+                </button>
                 <button onclick="showGuideModal('tailscale')" id="tailscale-status-btn" class="tailscale-status-btn ts-unknown" data-tip="tailscale" aria-label="スマホ接続状態">
                     <span class="ts-dot"></span>
                     <i class="fas fa-mobile-screen-button"></i>
@@ -281,6 +284,7 @@
                     </div>
                     <span id="mobile-pdf-page-info" class="mobile-pdf-page-info">-</span>
                     <div class="mobile-pdf-actions">
+                        <button type="button" onclick="showPrintModal()" aria-label="印刷"><i class="fas fa-print"></i></button>
                         <button type="button" onclick="compileLatex()" aria-label="Compile"><i class="fas fa-play"></i></button>
                         <a id="mobile-pdf-open-link" href="#" target="_blank" rel="noopener" aria-label="Open in New Tab"><i class="fas fa-external-link-alt"></i></a>
                     </div>
@@ -715,6 +719,64 @@
             <span data-i18n="mobileCodex">Codex</span>
         </button>
     </nav>
+
+    <div id="print-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="print-modal-title">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2 id="print-modal-title"><i class="fas fa-print"></i> PDF 印刷</h2>
+                <span class="close" onclick="closeModal('print-modal')">&times;</span>
+            </div>
+            <div class="modal-body">
+                <p class="modal-tip" style="margin-bottom: 10px;">
+                    同一ネットワーク内の PDF ダイレクト印刷対応プリンタ（ポート 9100）へドライバ不要で送信します。
+                </p>
+                <div class="input-group">
+                    <label>印刷対象 PDF</label>
+                    <input type="text" id="print-pdf-path" placeholder="例: Paper_2026/thesis.pdf">
+                </div>
+                <div class="input-group" style="margin-top: 10px;">
+                    <label>登録済みプリンタプリセット</label>
+                    <div style="display: flex; gap: 6px; align-items: center;">
+                        <select id="print-preset-select" onchange="onPrintPresetSelected(this.value)" style="flex: 1;"></select>
+                        <button type="button" class="danger-btn" onclick="deleteSelectedPrintPreset()">削除</button>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 90px 75px; gap: 8px; margin-top: 10px;">
+                    <div class="input-group">
+                        <label>プリンタ IP アドレス</label>
+                        <input type="text" id="print-host-input" placeholder="192.168.x.x">
+                    </div>
+                    <div class="input-group">
+                        <label>ポート</label>
+                        <input type="number" id="print-port-input" value="9100" min="1" max="65535">
+                    </div>
+                    <div class="input-group">
+                        <label>部数</label>
+                        <input type="number" id="print-copies-input" value="1" min="1" max="20">
+                    </div>
+                </div>
+                <div class="input-group" style="margin-top: 10px;">
+                    <label>この設定をプリセット登録（任意）</label>
+                    <div style="display: flex; gap: 6px; align-items: center;">
+                        <input type="text" id="print-preset-name-input" placeholder="例: 13F DocuPrint C3450" style="flex: 1;">
+                        <button type="button" class="secondary-btn" onclick="saveCurrentPrintPreset()">プリセット保存</button>
+                    </div>
+                </div>
+                <p id="print-modal-status" class="modal-status" style="margin-top: 12px;"></p>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px;">
+                    <button type="button" class="secondary-btn" onclick="openPdfForDevicePrint()">
+                        <i class="fas fa-external-link-alt"></i> 端末の印刷機能で開く
+                    </button>
+                    <button type="button" class="secondary-btn" onclick="testPrinterConnection()">
+                        <i class="fas fa-plug"></i> 接続テスト
+                    </button>
+                    <button type="button" id="print-send-btn" class="primary-btn" onclick="sendPdfToPrinter()">
+                        <i class="fas fa-print"></i> 印刷を実行
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <div id="guide-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
         <div class="modal-content guide-modal-content">

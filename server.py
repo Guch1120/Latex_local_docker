@@ -2,6 +2,7 @@ import os
 import gzip
 import signal
 import shlex
+import uuid
 import subprocess
 import tempfile
 import io
@@ -474,6 +475,7 @@ TOOL_UPDATE_DATA_DIR = "/var/lib/latex-editor"
 TOOL_UPDATE_GIT_DIR = os.path.join(TOOL_UPDATE_DATA_DIR, "upstream.git")
 TOOL_UPDATE_APPLIED_COMMIT_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "applied_commit")
 GIT_TARGET_DIR_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "git_target_dir")
+PRINTER_PRESETS_FILE = os.path.join(TOOL_UPDATE_DATA_DIR, "printer_presets.json")
 GIT_DISALLOWED_TOP_DIRS = {"static", "__pycache__", ".git", "readme_images", "templates"}
 TOOL_UPDATE_FILES = {
     ".dockerignore",
@@ -2334,6 +2336,147 @@ def test_git_ssh_connection():
     if "successfully authenticated" not in log:
         raise HTTPException(status_code=500, detail=log)
     return {"status": "success", "log": log, "ssh": get_ssh_status_payload()}
+
+
+class PrintPresetRequest(BaseModel):
+    name: str
+    host: str
+    port: int = 9100
+
+
+class PrintTestRequest(BaseModel):
+    host: str
+    port: int = 9100
+
+
+class PrintSendRequest(BaseModel):
+    pdf_path: str
+    host: str
+    port: int = 9100
+    copies: int = 1
+
+
+def _validate_printer_target(host: str, port: int) -> tuple[str, int]:
+    cleaned_host = (host or "").strip()
+    if not cleaned_host or not re.fullmatch(r"[A-Za-z0-9._:-]+", cleaned_host):
+        raise HTTPException(status_code=400, detail="プリンタのIPアドレスまたはホスト名が不正です。")
+    if not (1 <= int(port) <= 65535):
+        raise HTTPException(status_code=400, detail="ポート番号は 1〜65535 の範囲で指定してください。")
+    return cleaned_host, int(port)
+
+
+def _load_printer_presets() -> list[dict]:
+    try:
+        with open(PRINTER_PRESETS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return data
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    return []
+
+
+def _save_printer_presets(presets: list[dict]) -> None:
+    os.makedirs(TOOL_UPDATE_DATA_DIR, exist_ok=True)
+    with open(PRINTER_PRESETS_FILE, "w", encoding="utf-8") as f:
+        json.dump(presets, f, ensure_ascii=False, indent=2)
+
+
+@app.get("/api/print/presets")
+def get_print_presets():
+    """保存済みのプリンタプリセット一覧を返す。"""
+    return {"presets": _load_printer_presets()}
+
+
+@app.post("/api/print/presets")
+def save_print_preset(req: PrintPresetRequest):
+    """プリンタプリセットを追加または同名更新する。"""
+    name = (req.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="プリセット名を入力してください。")
+    host, port = _validate_printer_target(req.host, req.port)
+    presets = _load_printer_presets()
+    existing = next((p for p in presets if p.get("name") == name), None)
+    if existing:
+        existing["host"] = host
+        existing["port"] = port
+        saved = existing
+    else:
+        saved = {
+            "id": uuid.uuid4().hex[:10],
+            "name": name,
+            "host": host,
+            "port": port,
+        }
+        presets.append(saved)
+    _save_printer_presets(presets)
+    return {"status": "success", "preset": saved, "presets": presets}
+
+
+@app.delete("/api/print/presets/{preset_id}")
+def delete_print_preset(preset_id: str):
+    """指定IDのプリンタプリセットを削除する。"""
+    presets = _load_printer_presets()
+    new_presets = [p for p in presets if p.get("id") != preset_id]
+    if len(new_presets) == len(presets):
+        raise HTTPException(status_code=404, detail="プリセットが見つかりません。")
+    _save_printer_presets(new_presets)
+    return {"status": "success", "presets": new_presets}
+
+
+@app.post("/api/print/test")
+def test_printer_connection(req: PrintTestRequest):
+    """指定プリンタのポート（既定9100）へTCP到達確認を行う。"""
+    host, port = _validate_printer_target(req.host, req.port)
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            pass
+        return {
+            "status": "success",
+            "reachable": True,
+            "message": f"{host}:{port} へ接続できました。"
+        }
+    except OSError as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{host}:{port} に接続できませんでした（同一ネットワーク・IP・電源を確認してください）: {e}"
+        )
+
+
+@app.post("/api/print/send")
+def send_pdf_to_printer(req: PrintSendRequest):
+    """PDFファイルをプリンタのRawソケット（ポート9100）へ直接送信して印刷する。"""
+    host, port = _validate_printer_target(req.host, req.port)
+    copies = int(req.copies)
+    if not (1 <= copies <= 20):
+        raise HTTPException(status_code=400, detail="部数は 1〜20 の範囲で指定してください。")
+    if not req.pdf_path or not req.pdf_path.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="印刷対象は .pdf ファイルである必要があります。")
+    pdf_full_path = resolve_project_path(req.pdf_path)
+    if not os.path.isfile(pdf_full_path):
+        raise HTTPException(status_code=404, detail=f"PDFファイルが見つかりません: {req.pdf_path}")
+
+    with open(pdf_full_path, "rb") as f:
+        pdf_bytes = f.read()
+    if not pdf_bytes:
+        raise HTTPException(status_code=400, detail="PDFファイルが空のため印刷できません。")
+
+    try:
+        for _ in range(copies):
+            with socket.create_connection((host, port), timeout=5) as sock:
+                sock.settimeout(30)
+                sock.sendall(pdf_bytes)
+        return {
+            "status": "success",
+            "message": f"{os.path.basename(pdf_full_path)} を {host}:{port} へ送信しました（{copies}部・{len(pdf_bytes):,} bytes）。",
+            "bytes_sent": len(pdf_bytes) * copies,
+            "copies": copies,
+        }
+    except OSError as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{host}:{port} への送信に失敗しました: {e}"
+        )
 
 
 @app.get("/api/tailscale/status")

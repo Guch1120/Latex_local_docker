@@ -4560,3 +4560,200 @@ function buildTailscaleStatusBannerHtml(lang) {
         </div>
     `;
 }
+
+// ---------- PDF Print (Preset + Raw 9100 Direct Print) ----------
+const PRINT_LAST_PRESET_KEY = 'latex_editor_last_print_preset_id';
+let printPresetsCache = [];
+
+function getCurrentPrintablePdfPath() {
+    if (lastCompileResult && lastCompileResult.pdf_path) {
+        return lastCompileResult.pdf_path;
+    }
+    if (mobilePdfState && mobilePdfState.url && mobilePdfState.type === 'pdf') {
+        try {
+            const u = new URL(mobilePdfState.url, window.location.origin);
+            const f = u.searchParams.get('file');
+            if (f) return f;
+        } catch (_) {}
+    }
+    if (currentFilePath && currentFilePath.toLowerCase().endsWith('.pdf')) {
+        return currentFilePath;
+    }
+    const compileMain = document.getElementById('compile-main-check')?.checked;
+    const baseTex = (compileMain && mainFilePath) ? mainFilePath : currentFilePath;
+    if (baseTex && baseTex.toLowerCase().endsWith('.tex')) {
+        return baseTex.replace(/\.tex$/i, '.pdf');
+    }
+    return '';
+}
+
+function setPrintModalStatus(msg, isError = false) {
+    const el = document.getElementById('print-modal-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.style.color = isError ? '#f87171' : '#86efac';
+}
+
+function renderPrintPresetSelect(preferredId = '') {
+    const select = document.getElementById('print-preset-select');
+    if (!select) return;
+    select.innerHTML = '';
+
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = printPresetsCache.length ? 'プリセットを選択...' : '（未登録）';
+    select.appendChild(emptyOpt);
+
+    printPresetsCache.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `${p.name} (${p.host}:${p.port})`;
+        select.appendChild(opt);
+    });
+
+    const targetId = preferredId || localStorage.getItem(PRINT_LAST_PRESET_KEY) || '';
+    if (targetId && printPresetsCache.some((p) => p.id === targetId)) {
+        select.value = targetId;
+        onPrintPresetSelected(targetId);
+    }
+}
+
+function onPrintPresetSelected(presetId) {
+    const preset = printPresetsCache.find((p) => p.id === presetId);
+    if (!preset) return;
+    document.getElementById('print-host-input').value = preset.host || '';
+    document.getElementById('print-port-input').value = preset.port || 9100;
+    document.getElementById('print-preset-name-input').value = preset.name || '';
+    try {
+        localStorage.setItem(PRINT_LAST_PRESET_KEY, preset.id);
+    } catch (_) {}
+}
+
+async function showPrintModal() {
+    const modal = document.getElementById('print-modal');
+    if (!modal) return;
+    modal.style.display = 'block';
+    document.getElementById('print-pdf-path').value = getCurrentPrintablePdfPath();
+    setPrintModalStatus('');
+    try {
+        const res = await fetch('/api/print/presets', { cache: 'no-store' });
+        const data = await readResponseData(res);
+        if (res.ok && Array.isArray(data.presets)) {
+            printPresetsCache = data.presets;
+            renderPrintPresetSelect();
+        }
+    } catch (e) {
+        setPrintModalStatus(`プリセットの読み込みに失敗しました: ${e.message}`, true);
+    }
+}
+
+async function saveCurrentPrintPreset() {
+    const name = (document.getElementById('print-preset-name-input')?.value || '').trim();
+    const host = (document.getElementById('print-host-input')?.value || '').trim();
+    const port = Number(document.getElementById('print-port-input')?.value || 9100);
+    if (!name || !host) {
+        setPrintModalStatus('プリセット名と IP アドレスを入力してください。', true);
+        return;
+    }
+    try {
+        const res = await fetch('/api/print/presets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, host, port })
+        });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || '保存に失敗しました。');
+        printPresetsCache = data.presets || [];
+        renderPrintPresetSelect(data.preset?.id || '');
+        setPrintModalStatus(`プリセット「${name}」を保存しました。`);
+    } catch (e) {
+        setPrintModalStatus(e.message, true);
+    }
+}
+
+async function deleteSelectedPrintPreset() {
+    const select = document.getElementById('print-preset-select');
+    const id = select ? select.value : '';
+    if (!id) {
+        setPrintModalStatus('削除するプリセットを選択してください。', true);
+        return;
+    }
+    const preset = printPresetsCache.find((p) => p.id === id);
+    if (!confirm(`プリセット「${preset ? preset.name : id}」を削除しますか？`)) return;
+    try {
+        const res = await fetch(`/api/print/presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || '削除に失敗しました。');
+        printPresetsCache = data.presets || [];
+        renderPrintPresetSelect('');
+        setPrintModalStatus('プリセットを削除しました。');
+    } catch (e) {
+        setPrintModalStatus(e.message, true);
+    }
+}
+
+async function testPrinterConnection() {
+    const host = (document.getElementById('print-host-input')?.value || '').trim();
+    const port = Number(document.getElementById('print-port-input')?.value || 9100);
+    if (!host) {
+        setPrintModalStatus('プリンタの IP アドレスを入力してください。', true);
+        return;
+    }
+    setPrintModalStatus(`${host}:${port} へ接続確認中...`);
+    try {
+        const res = await fetch('/api/print/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ host, port })
+        });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || '接続できませんでした。');
+        setPrintModalStatus(data.message || '接続できました。');
+    } catch (e) {
+        setPrintModalStatus(e.message, true);
+    }
+}
+
+async function sendPdfToPrinter() {
+    const pdf_path = (document.getElementById('print-pdf-path')?.value || '').trim();
+    const host = (document.getElementById('print-host-input')?.value || '').trim();
+    const port = Number(document.getElementById('print-port-input')?.value || 9100);
+    const copies = Number(document.getElementById('print-copies-input')?.value || 1);
+    if (!pdf_path) {
+        setPrintModalStatus('印刷対象の PDF パスを指定してください（先にコンパイルしてください）。', true);
+        return;
+    }
+    if (!host) {
+        setPrintModalStatus('プリンタの IP アドレスを入力またはプリセットから選択してください。', true);
+        return;
+    }
+    if (!confirm(`${pdf_path} を ${host}:${port} へ ${copies} 部印刷しますか？`)) return;
+
+    const sendBtn = document.getElementById('print-send-btn');
+    if (sendBtn) sendBtn.disabled = true;
+    setPrintModalStatus('プリンタへ PDF を送信しています...');
+    try {
+        const res = await fetch('/api/print/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pdf_path, host, port, copies })
+        });
+        const data = await readResponseData(res);
+        if (!res.ok) throw new Error(data.detail || '印刷送信に失敗しました。');
+        setPrintModalStatus(data.message || '印刷ジョブを送信しました。');
+    } catch (e) {
+        setPrintModalStatus(e.message, true);
+    } finally {
+        if (sendBtn) sendBtn.disabled = false;
+    }
+}
+
+function openPdfForDevicePrint() {
+    const pdf_path = (document.getElementById('print-pdf-path')?.value || '').trim();
+    if (!pdf_path) {
+        setPrintModalStatus('印刷対象の PDF パスを指定してください。', true);
+        return;
+    }
+    const url = `/pdf?file=${encodeURIComponent(pdf_path)}&t=${Date.now()}`;
+    window.open(url, '_blank', 'noopener');
+}
