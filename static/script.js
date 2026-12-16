@@ -160,6 +160,122 @@ function rememberOpenFile(path) {
     renderOpenTabs();
 }
 
+const FILE_VIEW_STATE_STORAGE_KEY = 'latex_editor_file_view_state_v1';
+let fileViewStateMap = {};
+try {
+    fileViewStateMap = JSON.parse(localStorage.getItem(FILE_VIEW_STATE_STORAGE_KEY) || '{}') || {};
+} catch (_) {
+    fileViewStateMap = {};
+}
+let viewStateSaveTimer = null;
+
+function persistFileViewStateMap() {
+    try {
+        localStorage.setItem(FILE_VIEW_STATE_STORAGE_KEY, JSON.stringify(fileViewStateMap));
+    } catch (_) {
+        // ignore storage quota errors
+    }
+}
+
+function saveCurrentFileViewState() {
+    if (!editor || !currentFilePath || editor.getOption('readOnly')) return;
+    const cursor = editor.getCursor();
+    const scroll = editor.getScrollInfo();
+    fileViewStateMap[currentFilePath] = {
+        line: cursor.line,
+        ch: cursor.ch,
+        left: scroll.left,
+        top: scroll.top
+    };
+    persistFileViewStateMap();
+}
+
+function scheduleSaveFileViewState() {
+    clearTimeout(viewStateSaveTimer);
+    viewStateSaveTimer = setTimeout(saveCurrentFileViewState, 250);
+}
+
+function restoreFileViewState(path) {
+    if (!editor || !path) return;
+    const state = fileViewStateMap[path];
+    if (!state) return;
+    const lastLine = Math.max(0, editor.lineCount() - 1);
+    const line = Math.min(Math.max(0, Number(state.line) || 0), lastLine);
+    const lineText = editor.getLine(line) || '';
+    const ch = Math.min(Math.max(0, Number(state.ch) || 0), lineText.length);
+    const left = Number(state.left) || 0;
+    const top = Number(state.top) || 0;
+
+    editor.setCursor({ line, ch });
+    editor.scrollTo(left, top);
+    requestAnimationFrame(() => {
+        if (currentFilePath === path && editor) {
+            editor.scrollTo(left, top);
+        }
+    });
+}
+
+function toggleLatexComment(cm) {
+    const target = cm || editor;
+    if (!target || target.getOption('readOnly')) return;
+    const doc = target.getDoc();
+    const selections = doc.listSelections();
+    if (!selections || !selections.length) return;
+
+    target.operation(() => {
+        const processedLines = new Set();
+        selections.forEach((sel) => {
+            const fromLine = Math.min(sel.anchor.line, sel.head.line);
+            let toLine = Math.max(sel.anchor.line, sel.head.line);
+            const isRange = sel.anchor.line !== sel.head.line || sel.anchor.ch !== sel.head.ch;
+            if (isRange && toLine > fromLine) {
+                const endPos = sel.anchor.line > sel.head.line ? sel.anchor : sel.head;
+                if (endPos.ch === 0) toLine -= 1;
+            }
+
+            const lines = [];
+            for (let l = fromLine; l <= toLine; l++) {
+                if (!processedLines.has(l)) {
+                    processedLines.add(l);
+                    lines.push(l);
+                }
+            }
+            if (!lines.length) return;
+
+            const nonEmpty = lines.filter((l) => (doc.getLine(l) || '').trim().length > 0);
+            const targetLines = nonEmpty.length ? nonEmpty : lines;
+            const allCommented = targetLines.every((l) => /^\s*%/.test(doc.getLine(l) || ''));
+
+            if (allCommented) {
+                lines.forEach((l) => {
+                    const text = doc.getLine(l) || '';
+                    const match = text.match(/^(\s*)%( ?)/);
+                    if (match) {
+                        const startCh = match[1].length;
+                        const removeLen = 1 + match[2].length;
+                        doc.replaceRange('', { line: l, ch: startCh }, { line: l, ch: startCh + removeLen });
+                    }
+                });
+            } else {
+                let minIndent = Infinity;
+                targetLines.forEach((l) => {
+                    const text = doc.getLine(l) || '';
+                    const indentMatch = text.match(/^(\s*)/);
+                    minIndent = Math.min(minIndent, indentMatch ? indentMatch[1].length : 0);
+                });
+                if (!Number.isFinite(minIndent)) minIndent = 0;
+
+                lines.forEach((l) => {
+                    const text = doc.getLine(l) || '';
+                    if (text.trim().length === 0 && nonEmpty.length > 0) return;
+                    const posCh = Math.min(minIndent, text.length);
+                    doc.replaceRange('% ', { line: l, ch: posCh });
+                });
+            }
+        });
+    });
+}
+
 window.onload = () => {
     editorContainer = document.querySelector('.editor-container');
     previewContainer = document.querySelector('.preview-container');
@@ -175,9 +291,33 @@ window.onload = () => {
             "Ctrl-S": function () { saveFile(); },
             "Cmd-S": function () { saveFile(); },
             "Ctrl-F": function () { toggleSearchPanel(true); },
-            "Cmd-F": function () { toggleSearchPanel(true); }
+            "Cmd-F": function () { toggleSearchPanel(true); },
+            "Ctrl-/": function (cm) { toggleLatexComment(cm); },
+            "Cmd-/": function (cm) { toggleLatexComment(cm); },
+            "Shift-Ctrl-/": function (cm) { toggleLatexComment(cm); },
+            "Shift-Cmd-/": function (cm) { toggleLatexComment(cm); },
+            "Ctrl-Enter": function () { compileLatex(); },
+            "Cmd-Enter": function () { compileLatex(); },
+            "Shift-Ctrl-B": function () { compileLatex(); },
+            "Shift-Cmd-B": function () { compileLatex(); }
         }
     });
+    editor.getWrapperElement().addEventListener('keydown', (event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        if (event.code === 'Slash' || event.key === '/' || event.key === '?') {
+            event.preventDefault();
+            toggleLatexComment(editor);
+        }
+    });
+    document.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (event.key === 'B' || event.key === 'b')) {
+            event.preventDefault();
+            compileLatex();
+        }
+    });
+    editor.on('cursorActivity', scheduleSaveFileViewState);
+    editor.on('scroll', scheduleSaveFileViewState);
+    window.addEventListener('beforeunload', saveCurrentFileViewState);
     let autoSaveTimeout;
 
     editor.on('change', () => {
@@ -936,6 +1076,7 @@ function escapeHtml(text) {
 }
 
 async function openFile(path) {
+    saveCurrentFileViewState();
     clearGitDiffHighlighting();
     if (currentFilePath === path) {
         renderOpenTabs();
@@ -992,6 +1133,7 @@ async function openFile(path) {
         editor.setOption('mode', path.endsWith('.bib') ? 'text/plain' : (isMarkdownFile(path) ? 'markdown' : 'stex'));
         setEditorContent(data.content);
         currentFilePath = path;
+        restoreFileViewState(path);
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
         currentFileEl.title = path;
@@ -1088,9 +1230,18 @@ function isImageFile(path) {
 
 function updateButtonStates(path) {
     const actionButtons = Array.from(document.querySelectorAll('.toolbar-group button'));
-    const refBtn = actionButtons.find(btn => btn.innerText.includes('+Ref'));
+    const refBtn = actionButtons.find(btn => btn.getAttribute('data-tip') === 'addRef' || btn.innerText.includes('+Ref'));
     const setMainBtn = document.getElementById('set-main-btn');
-    const isAlwaysEnabled = (btn) => btn.id === 'codex-toggle-btn';
+    const alwaysEnabledIds = new Set([
+        'codex-toggle-btn',
+        'info-guide-btn',
+        'lang-toggle-btn',
+        'build-log-toggle-btn',
+        'save-btn'
+    ]);
+    const alwaysEnabledTips = new Set(['search', 'git', 'update', 'guide', 'langToggle', 'codex']);
+    const isAlwaysEnabled = (btn) =>
+        alwaysEnabledIds.has(btn.id) || alwaysEnabledTips.has(btn.getAttribute('data-tip') || '');
     if (path.endsWith('.bib')) {
         actionButtons.forEach(btn => {
             if (isAlwaysEnabled(btn)) {
@@ -1105,7 +1256,7 @@ function updateButtonStates(path) {
                 btn.style.opacity = '1';
                 btn.style.cursor = 'pointer';
                 btn.title = "参考文献エントリを追加します";
-            } else if (btn.id !== 'save-btn') {
+            } else {
                 if (!btn.getAttribute('data-original-title')) {
                     btn.setAttribute('data-original-title', btn.title);
                 }
@@ -1918,13 +2069,34 @@ function sanitizeLatexLabel(name) {
         .replace(/^-+|-+$/g, '') || 'image';
 }
 
-function insertImageCode(imagePath) {
+async function resolveImagePathForLatex(imagePath) {
+    if (!imagePath || !/\.svg$/i.test(imagePath)) return imagePath;
+    try {
+        const res = await fetch('/api/convert-svg', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: imagePath })
+        });
+        const data = await readResponseData(res);
+        if (res.ok && data.pdf_path) {
+            loadFiles();
+            return data.pdf_path;
+        }
+        alert(data.detail || 'SVGからベクターPDFへの変換に失敗しました。');
+    } catch (e) {
+        alert('SVG変換エラー: ' + e.message);
+    }
+    return imagePath;
+}
+
+async function insertImageCode(imagePath, displayFilename = null) {
     if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
         alert('画像を挿入するTeXファイルを開いてください。');
         return;
     }
-    const texPath = relativePath(getCurrentFileDirectory(), imagePath);
-    const filename = imagePath.split('/').pop();
+    const resolvedPath = await resolveImagePathForLatex(imagePath);
+    const texPath = relativePath(getCurrentFileDirectory(), resolvedPath);
+    const filename = displayFilename || imagePath.split('/').pop();
     const captionText = escapeLatexCaption(filename);
     const label = sanitizeLatexLabel(filename);
     const texCode = `\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=\\linewidth,height=0.75\\textheight,keepaspectratio]{${texPath}}\n    \\caption{${captionText}}\n    \\label{fig:${label}}\n\\end{figure}\n`;
@@ -1981,7 +2153,10 @@ async function insertImage(input) {
     if (res.ok) {
         const data = await res.json();
         loadFiles();
-        insertImageCode(data.path);
+        if (data.svg_warning) {
+            alert(data.svg_warning);
+        }
+        await insertImageCode(data.latex_path || data.path, data.filename);
         input.value = '';
         closeModal('image-insert-modal');
     } else {
@@ -2052,14 +2227,16 @@ async function insertSideBySide(input) {
     const doc = editor.getDoc();
     const cursor = doc.getCursor();
 
+    if (data1.svg_warning) alert(data1.svg_warning);
+    if (data2.svg_warning) alert(data2.svg_warning);
     const file1Name = data1.filename || file1.name;
     const file2Name = data2.filename || file2.name;
     const file1Caption = escapeLatexCaption(file1Name);
     const file2Caption = escapeLatexCaption(file2Name);
     const file1Label = sanitizeLatexLabel(file1Name);
     const file2Label = sanitizeLatexLabel(file2Name);
-    const file1Path = relativePath(getCurrentFileDirectory(), data1.path);
-    const file2Path = relativePath(getCurrentFileDirectory(), data2.path);
+    const file1Path = relativePath(getCurrentFileDirectory(), data1.latex_path || data1.path);
+    const file2Path = relativePath(getCurrentFileDirectory(), data2.latex_path || data2.path);
     const texCode = `
 \\begin{figure}[htbp]
   \\begin{minipage}[b]{0.45\\linewidth}
@@ -4076,9 +4253,11 @@ function renderGuideContent() {
                 <div class="guide-cat-title"><i class="fas fa-keyboard"></i> Shortcuts</div>
                 <div class="guide-kbd-grid">
                     <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>S</kbd></div><span>Save</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></div><span>Compile</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>/</kbd> (<kbd>?</kbd>)</div><span>Toggle Comment</span></div>
                     <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>F</kbd></div><span>Search / Replace</span></div>
                     <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>B</kbd></div><span>Toggle Sidebar</span></div>
-                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd></div><span>Send Codex Chat</span></div>
+                    <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd> (Chat)</div><span>Send Codex Chat</span></div>
                 </div>
                 <div class="guide-cat-title" style="margin-top: 14px;"><i class="fas fa-lightbulb"></i> Quick Tips</div>
                 <ul class="guide-tip-list">
@@ -4232,9 +4411,11 @@ function renderGuideContent() {
             <div class="guide-cat-title"><i class="fas fa-keyboard"></i> ショートカット</div>
             <div class="guide-kbd-grid">
                 <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>S</kbd></div><span>保存</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></div><span>コンパイル</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>/</kbd> (<kbd>?</kbd>)</div><span>コメントアウト切替</span></div>
                 <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>F</kbd></div><span>検索・置換</span></div>
                 <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>B</kbd></div><span>サイドバー開閉</span></div>
-                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd></div><span>Codex 送信</span></div>
+                <div class="guide-kbd-item"><div><kbd>Ctrl</kbd>+<kbd>Enter</kbd> (チャット)</div><span>Codex 送信</span></div>
             </div>
             <div class="guide-cat-title" style="margin-top: 14px;"><i class="fas fa-lightbulb"></i> 覚えておくと便利</div>
             <ul class="guide-tip-list">

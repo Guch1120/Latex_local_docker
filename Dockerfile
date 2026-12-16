@@ -3,7 +3,7 @@ FROM paperist/texlive-ja@sha256:a1d01289f7467fb360de992f42a1e93a18d361939d52932f
 WORKDIR /workdir
 
 # 実行に必要なパッケージだけを追加し、aptキャッシュを残さない。
-RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client bubblewrap python3 python3-pip python3-venv nodejs npm \
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client bubblewrap librsvg2-bin python3 python3-pip python3-venv nodejs npm \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @openai/codex@0.143.0 \

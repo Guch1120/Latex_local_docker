@@ -329,6 +329,48 @@ def raw_file(file_path: str):
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(full_path)
 
+def convert_svg_to_pdf(svg_full_path: str) -> str:
+    """SVG を画素崩れしないベクター PDF へ変換し、生成された PDF の絶対パスを返す。"""
+    converter = shutil.which("rsvg-convert")
+    if converter is None:
+        raise HTTPException(
+            status_code=503,
+            detail="SVG変換ツール (rsvg-convert) が未導入です。./start.sh（または start.bat）で再ビルドしてください。"
+        )
+    if not os.path.isfile(svg_full_path):
+        raise HTTPException(status_code=404, detail="SVG file not found")
+    pdf_full_path = svg_full_path.rsplit(".", 1)[0] + ".pdf"
+    result = subprocess.run(
+        [converter, "-f", "pdf", "-o", pdf_full_path, svg_full_path],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode != 0 or not os.path.isfile(pdf_full_path):
+        detail = (result.stderr or result.stdout or "SVGからPDFへの変換に失敗しました。").strip()
+        raise HTTPException(status_code=500, detail=detail)
+    sync_owner(pdf_full_path, include_parents=True)
+    return pdf_full_path
+
+
+class ConvertSvgRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/convert-svg")
+def api_convert_svg(request: ConvertSvgRequest):
+    """既存の SVG ファイルを LaTeX 挿入用のベクター PDF へ変換する。"""
+    svg_full_path = resolve_project_path(request.path)
+    if not svg_full_path.lower().endswith(".svg"):
+        raise HTTPException(status_code=400, detail="Only .svg files are supported")
+    pdf_full_path = convert_svg_to_pdf(svg_full_path)
+    return {
+        "status": "success",
+        "svg_path": os.path.relpath(svg_full_path, ROOT_DIR).replace(os.sep, "/"),
+        "pdf_path": os.path.relpath(pdf_full_path, ROOT_DIR).replace(os.sep, "/"),
+    }
+
+
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...), directory: str = Form(".")):
     """Upload a file to the specified directory."""
@@ -350,8 +392,26 @@ async def upload_file(file: UploadFile = File(...), directory: str = Form(".")):
             shutil.copyfileobj(file.file, buffer)
         sync_owner(full_path, include_parents=True)
 
-        rel_path = os.path.relpath(full_path, ROOT_DIR)
-        return {"status": "success", "filename": filename, "path": rel_path}
+        rel_path = os.path.relpath(full_path, ROOT_DIR).replace(os.sep, "/")
+        latex_path = rel_path
+        converted_from_svg = False
+        svg_warning = ""
+        if filename.lower().endswith(".svg"):
+            try:
+                pdf_full_path = convert_svg_to_pdf(full_path)
+                latex_path = os.path.relpath(pdf_full_path, ROOT_DIR).replace(os.sep, "/")
+                converted_from_svg = True
+            except HTTPException as svg_err:
+                svg_warning = str(svg_err.detail)
+
+        return {
+            "status": "success",
+            "filename": filename,
+            "path": rel_path,
+            "latex_path": latex_path,
+            "converted_from_svg": converted_from_svg,
+            "svg_warning": svg_warning,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -1497,9 +1557,14 @@ def format_combined_compile_log(
     error_summary: list[str]
 ) -> str:
     """latexmk・stderr・BibTeX・TeXログを上書きせず統合フォーマットする。"""
+    exit_label = (
+        str(returncode)
+        if returncode is not None
+        else ("timeout" if status == "timeout" else "pre-check")
+    )
     sections = [
         f"Status: {status}",
-        f"Exit code: {returncode if returncode is not None else 'timeout'}",
+        f"Exit code: {exit_label}",
         f"Engine: {engine} (rc: {latexmkrc_name})",
         f"Working directory: {cwd}",
         f"Command: {cmd_str}",
@@ -1515,6 +1580,125 @@ def format_combined_compile_log(
     if tex_log.strip():
         sections.append("\n===== TeX log (.log) =====\n" + tex_log.strip())
     return "\n".join(sections)
+
+
+BIB_RESOURCE_RE = re.compile(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+BIB_ENTRY_RE = re.compile(r"^\s*@([a-zA-Z]+)\s*[{(]\s*([^,\s]+)\s*,")
+BIB_NON_ENTRY_TYPES = {"comment", "preamble", "string"}
+
+
+def collect_referenced_bib_files(
+    tex_full_path: str,
+    base_dir: str | None = None,
+    visited: set[str] | None = None
+) -> list[str]:
+    """対象 .tex および \\input/\\include 先から参照される .bib ファイル一覧を収集する。"""
+    visited = visited if visited is not None else set()
+    tex_full_path = os.path.abspath(tex_full_path)
+    if tex_full_path in visited or not os.path.isfile(tex_full_path):
+        return []
+    visited.add(tex_full_path)
+
+    root_tex_dir = base_dir or os.path.dirname(tex_full_path) or ROOT_DIR
+    tex_dir = os.path.dirname(tex_full_path) or ROOT_DIR
+    bib_files: list[str] = []
+    seen_bibs: set[str] = set()
+
+    try:
+        content = read_text_file(tex_full_path)
+    except Exception:
+        return []
+
+    for raw_line in content.splitlines():
+        # コメント部分を除外（エスケープされた \% は残す）
+        line = re.sub(r"(?<!\\)%.*$", "", raw_line).strip()
+        if not line:
+            continue
+
+        for input_match in TEX_INPUT_RE.finditer(line):
+            input_path = input_match.group(1).strip()
+            if not input_path:
+                continue
+            if not input_path.endswith(".tex"):
+                input_path += ".tex"
+            for candidate_dir in (root_tex_dir, tex_dir):
+                candidate = os.path.abspath(os.path.join(candidate_dir, input_path))
+                try:
+                    if os.path.commonpath([ROOT_DIR, candidate]) == ROOT_DIR and os.path.isfile(candidate):
+                        for nested_bib in collect_referenced_bib_files(candidate, root_tex_dir, visited):
+                            if nested_bib not in seen_bibs:
+                                seen_bibs.add(nested_bib)
+                                bib_files.append(nested_bib)
+                        break
+                except ValueError:
+                    continue
+
+        for bib_match in BIB_RESOURCE_RE.finditer(line):
+            raw_list = bib_match.group(1)
+            for item in raw_list.split(","):
+                name = item.strip()
+                if not name:
+                    continue
+                if not name.lower().endswith(".bib"):
+                    name += ".bib"
+                for candidate_dir in (root_tex_dir, tex_dir):
+                    candidate = os.path.abspath(os.path.join(candidate_dir, name))
+                    try:
+                        if os.path.commonpath([ROOT_DIR, candidate]) == ROOT_DIR and os.path.isfile(candidate):
+                            if candidate not in seen_bibs:
+                                seen_bibs.add(candidate)
+                                bib_files.append(candidate)
+                            break
+                    except ValueError:
+                        continue
+
+    return bib_files
+
+
+def find_duplicate_bib_entries(tex_full_path: str) -> list[dict]:
+    """参照されている .bib ファイル内の重複引用キーを行番号付きで検出する。"""
+    bib_files = collect_referenced_bib_files(tex_full_path)
+    if not bib_files:
+        return []
+
+    target_dir = os.path.dirname(os.path.abspath(tex_full_path)) or ROOT_DIR
+    entries: dict[str, list[tuple[str, int, str]]] = {}
+
+    for bib_path in bib_files:
+        rel_display = os.path.relpath(bib_path, target_dir).replace(os.sep, "/")
+        try:
+            content = read_text_file(bib_path)
+        except Exception:
+            continue
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            m = BIB_ENTRY_RE.match(line)
+            if not m:
+                continue
+            entry_type = m.group(1).lower()
+            if entry_type in BIB_NON_ENTRY_TYPES:
+                continue
+            raw_key = m.group(2)
+            entries.setdefault(raw_key.lower(), []).append((rel_display, line_no, raw_key))
+
+    duplicates: list[dict] = []
+    for key_lower, occs in entries.items():
+        if len(occs) <= 1:
+            continue
+        display_key = occs[0][2]
+        unique_files = list(dict.fromkeys(f for f, _, _ in occs))
+        if len(unique_files) == 1:
+            lines_str = ", ".join(str(line_no) for _, line_no, _ in occs)
+            message = f'{unique_files[0]}: 引用キー "{display_key}" が重複定義されています（行 {lines_str}）'
+        else:
+            locs_str = ", ".join(f"{fname}:{line_no}行目" for fname, line_no, _ in occs)
+            message = f'引用キー "{display_key}" が複数ファイルで重複定義されています（{locs_str}）'
+        duplicates.append({
+            "key": display_key,
+            "normalized_key": key_lower,
+            "locations": [{"file": fname, "line": line_no} for fname, line_no, _ in occs],
+            "message": message,
+        })
+    return duplicates
 
 
 def _snapshot_pdf(pdf_full_path: str) -> tuple[bool, int, int]:
@@ -1550,6 +1734,58 @@ def compile_latex(request: CompileRequest = Body(...)):
     latexmkrc_path = select_latexmkrc(target_full_path)
     latexmkrc_name = os.path.basename(latexmkrc_path) if os.path.exists(latexmkrc_path) else "(default)"
     engine = detect_compile_engine(latexmkrc_path)
+
+    # コンパイル前チェック: .bib ファイル内の重複引用キーを検出
+    bib_duplicates = find_duplicate_bib_entries(target_full_path)
+    if bib_duplicates:
+        dup_messages = [item["message"] for item in bib_duplicates]
+        pdf_status_text = (
+            f"stale previous PDF retained ({pdf_path}, {before_size} bytes)"
+            if before_exists else "not generated"
+        )
+        combined_logs = format_combined_compile_log(
+            status="error",
+            returncode=None,
+            engine=engine,
+            latexmkrc_name=latexmkrc_name,
+            cwd=target_dir,
+            cmd_str="(pre-compile check: skipped latexmk due to duplicate .bib keys)",
+            duration_sec=0.0,
+            stdout="",
+            stderr="\n".join(dup_messages),
+            tex_log="",
+            bib_log="",
+            pdf_status_text=pdf_status_text,
+            error_summary=dup_messages,
+        )
+        return {
+            "status": "error",
+            "returncode": None,
+            "timed_out": False,
+            "engine": engine,
+            "latexmkrc": latexmkrc_name,
+            "command": "(pre-compile check)",
+            "cwd": target_dir,
+            "duration_sec": 0.0,
+            "warnings": [],
+            "warning_count": 0,
+            "has_warnings": False,
+            "error_summary": dup_messages,
+            "bib_duplicates": bib_duplicates,
+            "stdout": "",
+            "stderr": "\n".join(dup_messages),
+            "tex_log": "",
+            "bib_log": "",
+            "logs": combined_logs,
+            "pdf_info": {
+                "path": pdf_path,
+                "exists": before_exists,
+                "size": before_size,
+                "rebuilt": False,
+                "up_to_date": False,
+                "previous_pdf_exists": before_exists,
+            },
+        }
 
     cmd = ["latexmk"]
     if engine == "uplatex + dvipdfmx":
