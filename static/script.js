@@ -4797,6 +4797,31 @@ let latexBlockDecorateTimer = null;
 let activeGuiEditBlock = null;
 let tableEditGridData = [];
 
+const FILE_FOLD_STATE_STORAGE_KEY = 'latex_editor_folded_blocks_v1';
+let fileFoldStateMap = {};
+try {
+    fileFoldStateMap = JSON.parse(localStorage.getItem(FILE_FOLD_STATE_STORAGE_KEY) || '{}') || {};
+} catch (_) {
+    fileFoldStateMap = {};
+}
+
+function getSavedFoldedSet(filePath) {
+    const arr = fileFoldStateMap[filePath];
+    return new Set(Array.isArray(arr) ? arr : []);
+}
+
+function setSavedFoldedState(filePath, foldKey, folded) {
+    if (!filePath || !foldKey) return;
+    const set = getSavedFoldedSet(filePath);
+    if (folded) set.add(foldKey);
+    else set.delete(foldKey);
+    if (set.size > 0) fileFoldStateMap[filePath] = Array.from(set);
+    else delete fileFoldStateMap[filePath];
+    try {
+        localStorage.setItem(FILE_FOLD_STATE_STORAGE_KEY, JSON.stringify(fileFoldStateMap));
+    } catch (_) {}
+}
+
 let citationNumberMap = {};
 let inlineCiteMarks = [];
 let inlineCiteRefreshTimer = null;
@@ -5075,7 +5100,7 @@ function parseLatexBlocks(lines) {
 }
 
 function getBlockFoldKey(block) {
-    return `${block.type}:${block.label || block.caption || block.startLine}`;
+    return `${block.type}:${block.label || block.caption || block.imagePath || block.startLine}`;
 }
 
 function findFoldMarkForRange(startLine, endLine) {
@@ -5084,30 +5109,45 @@ function findFoldMarkForRange(startLine, endLine) {
     return marks.find((m) => m.__latexBlockFold) || null;
 }
 
+function applyFoldMarkForBlock(block) {
+    if (!editor) return null;
+    const endText = editor.getLine(block.endLine) || '';
+    const card = buildBlockBarElement(block, true);
+    const mark = editor.markText(
+        { line: block.startLine, ch: 0 },
+        { line: block.endLine, ch: endText.length },
+        { collapsed: true, replacedWith: card, clearOnEnter: false }
+    );
+    mark.__latexBlockFold = true;
+    latexBlockFoldMarks.set(getBlockFoldKey(block), mark);
+    return mark;
+}
+
 function buildBlockBarElement(block, isFolded) {
     const el = document.createElement(isFolded ? 'span' : 'div');
     el.className = `${isFolded ? 'latex-block-folded-card' : 'latex-block-widget'} type-${block.type}`;
 
+    const metaParts = [];
+    if (block.label) metaParts.push(`label: ${block.label}`);
+    if (block.imagePath) metaParts.push(block.imagePath);
+    if (block.tableMeta) metaParts.push(block.tableMeta);
+    if (metaParts.length) el.title = metaParts.join(' / ');
+
     const info = document.createElement('div');
     info.className = 'latex-block-widget-info';
-
-    if (block.type === 'figure' && block.imagePath && /\.(png|jpe?g|gif|webp|svg)$/i.test(block.imagePath)) {
-        const resolved = resolveProjectRelativeImagePath(block.imagePath);
-        if (resolved) {
-            const img = document.createElement('img');
-            img.className = 'latex-block-widget-thumb';
-            img.src = `/api/raw/${encodeFilePath(resolved)}`;
-            img.alt = '';
-            img.onerror = () => { img.style.display = 'none'; };
-            info.appendChild(img);
-        }
+    if (isFolded) {
+        info.style.cursor = 'pointer';
+        info.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleLatexBlockFold(block);
+        });
     }
 
-    const icon = document.createElement('i');
-    icon.className = block.type === 'figure'
-        ? 'far fa-image'
-        : (block.type === 'table' ? 'fas fa-table' : 'fas fa-square-root-variable');
-    info.appendChild(icon);
+    const caret = document.createElement('span');
+    caret.className = 'latex-block-widget-caret';
+    caret.textContent = isFolded ? '▸' : '▾';
+    info.appendChild(caret);
 
     const titleSpan = document.createElement('span');
     titleSpan.className = 'latex-block-widget-title';
@@ -5117,16 +5157,6 @@ function buildBlockBarElement(block, isFolded) {
         : `${typePrefix} (${block.env})`;
     info.appendChild(titleSpan);
 
-    const metaParts = [];
-    if (block.label) metaParts.push(block.label);
-    if (block.tableMeta) metaParts.push(block.tableMeta);
-    if (metaParts.length) {
-        const metaSpan = document.createElement('span');
-        metaSpan.className = 'latex-block-widget-meta';
-        metaSpan.textContent = metaParts.join(' · ');
-        info.appendChild(metaSpan);
-    }
-
     const actions = document.createElement('div');
     actions.className = 'latex-block-widget-actions';
 
@@ -5134,7 +5164,7 @@ function buildBlockBarElement(block, isFolded) {
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'latex-block-widget-btn';
-        editBtn.innerHTML = '<i class="fas fa-pen-to-square"></i> GUIで編集';
+        editBtn.textContent = '編集';
         editBtn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -5147,9 +5177,7 @@ function buildBlockBarElement(block, isFolded) {
     const foldBtn = document.createElement('button');
     foldBtn.type = 'button';
     foldBtn.className = 'latex-block-widget-btn';
-    foldBtn.innerHTML = isFolded
-        ? '<i class="fas fa-chevron-down"></i> コード表示'
-        : '<i class="fas fa-chevron-up"></i> 畳む';
+    foldBtn.textContent = isFolded ? '展開' : '畳む';
     foldBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -5164,22 +5192,17 @@ function buildBlockBarElement(block, isFolded) {
 
 function toggleLatexBlockFold(block) {
     if (!editor) return;
+    const foldKey = getBlockFoldKey(block);
     const existing = findFoldMarkForRange(block.startLine, block.endLine);
     if (existing) {
         existing.clear();
+        setSavedFoldedState(currentFilePath, foldKey, false);
         refreshLatexBlockDecorations(false);
         refreshInlineCitationBadges();
         return;
     }
-    const endText = editor.getLine(block.endLine) || '';
-    const card = buildBlockBarElement(block, true);
-    const mark = editor.markText(
-        { line: block.startLine, ch: 0 },
-        { line: block.endLine, ch: endText.length },
-        { collapsed: true, replacedWith: card, clearOnEnter: false }
-    );
-    mark.__latexBlockFold = true;
-    latexBlockFoldMarks.set(getBlockFoldKey(block), mark);
+    applyFoldMarkForBlock(block);
+    setSavedFoldedState(currentFilePath, foldKey, true);
     refreshLatexBlockDecorations(false);
 }
 
@@ -5195,9 +5218,16 @@ function refreshLatexBlockDecorations(clearFolds = false) {
     const blocks = parseLatexBlocks(lines);
     if (!blocks.length) return;
 
+    const savedFolded = getSavedFoldedSet(currentFilePath);
+
     editor.operation(() => {
         blocks.forEach((block) => {
-            const isFolded = Boolean(findFoldMarkForRange(block.startLine, block.endLine));
+            const foldKey = getBlockFoldKey(block);
+            let isFolded = Boolean(findFoldMarkForRange(block.startLine, block.endLine));
+            if (!isFolded && clearFolds && savedFolded.has(foldKey)) {
+                applyFoldMarkForBlock(block);
+                isFolded = true;
+            }
             if (isFolded) {
                 // 畳み中は collapsed カード1枚のみ表示（上の重複バーを出さない）
                 return;
