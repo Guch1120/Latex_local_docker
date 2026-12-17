@@ -731,8 +731,16 @@
                 <span class="close" onclick="closeModal('figure-edit-modal')">&times;</span>
             </div>
             <div class="modal-body">
-                <div id="fig-edit-preview-wrap" class="fig-edit-preview-wrap" style="display: none;">
-                    <img id="fig-edit-preview-img" alt="Figure preview">
+                <div id="fig-edit-preview-wrap" class="fig-edit-page-preview">
+                    <div class="fig-edit-page-ruler">本文幅 (1.00\linewidth)</div>
+                    <div class="fig-edit-dummy-text"></div>
+                    <div class="fig-edit-dummy-text short"></div>
+                    <div class="fig-edit-img-stage">
+                        <img id="fig-edit-preview-img" alt="Figure preview" style="width: 80%; display: none;">
+                        <div id="fig-edit-preview-box" class="fig-edit-preview-box" style="width: 80%; display: none;">PDF / 図プレビュー</div>
+                    </div>
+                    <div id="fig-edit-live-caption" class="fig-edit-live-caption"></div>
+                    <div class="fig-edit-dummy-text"></div>
                 </div>
                 <div class="input-group">
                     <label>画像パス（\includegraphics）</label>

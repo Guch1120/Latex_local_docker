@@ -2647,6 +2647,43 @@ def undo_last_git_commit():
 
 
 
+BIBCITE_RE = re.compile(r"\\bibcite\{([^}]+)\}\{([^}]+)\}")
+
+
+@app.get("/api/citation-numbers")
+def get_citation_numbers(filename: str = ""):
+    """コンパイル済み .aux ファイルから引用キー -> 番号マップを返す。"""
+    candidate_aux_files: list[str] = []
+    if filename and filename.endswith(".tex"):
+        try:
+            tex_full = resolve_project_path(filename)
+            own_aux = tex_full.rsplit(".", 1)[0] + ".aux"
+            if os.path.isfile(own_aux):
+                candidate_aux_files.append(own_aux)
+            tex_dir = os.path.dirname(tex_full) or ROOT_DIR
+            if os.path.isdir(tex_dir):
+                for name in sorted(os.listdir(tex_dir)):
+                    if name.endswith(".aux"):
+                        p = os.path.join(tex_dir, name)
+                        if p not in candidate_aux_files:
+                            candidate_aux_files.append(p)
+        except HTTPException:
+            pass
+
+    numbers: dict[str, str] = {}
+    for aux_path in candidate_aux_files:
+        try:
+            content = read_text_file(aux_path)
+        except Exception:
+            continue
+        for m in BIBCITE_RE.finditer(content):
+            key = m.group(1).strip()
+            num = m.group(2).strip()
+            if key and key not in numbers:
+                numbers[key] = num
+    return {"numbers": numbers}
+
+
 @app.get("/api/citations")
 def get_citations():
     """Extract citations from all .bib files in the project."""

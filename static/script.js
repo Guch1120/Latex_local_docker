@@ -315,7 +315,10 @@ window.onload = () => {
             compileLatex();
         }
     });
-    editor.on('cursorActivity', scheduleSaveFileViewState);
+    editor.on('cursorActivity', () => {
+        scheduleSaveFileViewState();
+        scheduleInlineCitationRefresh();
+    });
     editor.on('scroll', scheduleSaveFileViewState);
     window.addEventListener('beforeunload', saveCurrentFileViewState);
     let autoSaveTimeout;
@@ -1136,6 +1139,7 @@ async function openFile(path) {
         currentFilePath = path;
         restoreFileViewState(path);
         scheduleLatexBlockDecorations(true);
+        loadCitationNumbersAndRefresh();
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
         currentFileEl.title = path;
@@ -1607,6 +1611,7 @@ async function compileLatex(options = {}) {
 
         if (data.status === 'success') {
             setCompileButtonState('compiled');
+            loadCitationNumbersAndRefresh();
             if (tsGuide) tsGuide.style.display = 'none';
             if (staleBanner) staleBanner.style.display = 'none';
             if (data.pdf_path) {
@@ -2062,6 +2067,16 @@ function relativePath(fromDirectory, targetPath) {
 
 function escapeLatexCaption(text) {
     return String(text || '').replace(/([_&#%$])/g, '\\$1');
+}
+
+function escapeLatexCaptionPreservingCommands(text) {
+    const tokens = [];
+    const masked = String(text || '').replace(/\\(?:cite|ref|eqref|label)(?:\[[^\]]*\])?\{[^}]*\}/g, (match) => {
+        const idx = tokens.push(match) - 1;
+        return `\u0000CMD${idx}\u0000`;
+    });
+    const escaped = masked.replace(/(?<!\\)([_&#%$])/g, '\\$1');
+    return escaped.replace(/\u0000CMD(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
 }
 
 function sanitizeLatexLabel(name) {
@@ -4774,13 +4789,164 @@ function openPdfForDevicePrint() {
     window.open(url, '_blank', 'noopener');
 }
 
-// ---------- Modeless LaTeX Block Placeholders, Folding & GUI Re-editing ----------
+// ---------- Modeless LaTeX Block Placeholders, Folding, Inline Citations & GUI Re-editing ----------
 let latexBlockWidgets = [];
 let latexBlockLineClasses = [];
 let latexBlockFoldMarks = new Map();
 let latexBlockDecorateTimer = null;
 let activeGuiEditBlock = null;
 let tableEditGridData = [];
+
+let citationNumberMap = {};
+let inlineCiteMarks = [];
+let inlineCiteRefreshTimer = null;
+
+function extractBalancedBraceArg(text, cmdRegex) {
+    const m = cmdRegex.exec(text);
+    if (!m) return null;
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    for (let idx = openIdx; idx < text.length; idx++) {
+        const ch = text[idx];
+        if (ch === '\\') {
+            idx++;
+            continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+                return {
+                    fullStart: m.index,
+                    fullEnd: idx + 1,
+                    content: text.slice(openIdx + 1, idx)
+                };
+            }
+        }
+    }
+    return null;
+}
+
+function formatCitationKeys(keysStr) {
+    const keys = String(keysStr || '').split(',').map((k) => k.trim()).filter(Boolean);
+    if (!keys.length) return { text: '[?]', resolved: false };
+    let allResolved = true;
+    const nums = keys.map((k) => {
+        const n = citationNumberMap[k];
+        if (n) return n;
+        allResolved = false;
+        return '?';
+    });
+    return { text: `[${nums.join(', ')}]`, resolved: allResolved };
+}
+
+function cleanCaptionForDisplay(rawCaption) {
+    return String(rawCaption || '')
+        .replace(/\\cite(?:\[[^\]]*\])?\{([^}]*)\}/g, (_, keys) => formatCitationKeys(keys).text)
+        .replace(/\\([_&#%$])/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function loadCitationNumbersAndRefresh() {
+    if (!currentFilePath || !currentFilePath.endsWith('.tex')) {
+        clearInlineCitationBadges();
+        return;
+    }
+    const targetForAux = (document.getElementById('compile-main-check')?.checked && mainFilePath)
+        ? mainFilePath
+        : currentFilePath;
+    try {
+        const res = await fetch(`/api/citation-numbers?filename=${encodeURIComponent(targetForAux)}`, { cache: 'no-store' });
+        if (res.ok) {
+            const data = await res.json();
+            if (data && data.numbers && typeof data.numbers === 'object') {
+                citationNumberMap = data.numbers;
+            }
+        }
+    } catch (_) {}
+    refreshInlineCitationBadges();
+    scheduleLatexBlockDecorations(false);
+}
+
+function clearInlineCitationBadges() {
+    if (!inlineCiteMarks.length) return;
+    inlineCiteMarks.forEach((m) => {
+        try { m.clear(); } catch (_) {}
+    });
+    inlineCiteMarks = [];
+}
+
+function scheduleInlineCitationRefresh() {
+    clearTimeout(inlineCiteRefreshTimer);
+    inlineCiteRefreshTimer = setTimeout(refreshInlineCitationBadges, 80);
+}
+
+function refreshInlineCitationBadges() {
+    if (!editor) return;
+    clearInlineCitationBadges();
+    if (!currentFilePath || !currentFilePath.endsWith('.tex') || editor.getOption('readOnly')) {
+        return;
+    }
+
+    const cursor = editor.getCursor();
+    const sel = editor.listSelections()[0];
+    const selFrom = sel ? (sel.anchor.line < sel.head.line || (sel.anchor.line === sel.head.line && sel.anchor.ch <= sel.head.ch) ? sel.anchor : sel.head) : cursor;
+    const selTo = sel ? (sel.anchor.line > sel.head.line || (sel.anchor.line === sel.head.line && sel.anchor.ch >= sel.head.ch) ? sel.anchor : sel.head) : cursor;
+
+    const lineCount = editor.lineCount();
+    const citeRe = /\\cite(?:\[([^\]]*)\])?\{([^}]+)\}/g;
+
+    editor.operation(() => {
+        for (let lineNo = 0; lineNo < lineCount; lineNo++) {
+            const lineText = editor.getLine(lineNo) || '';
+            if (!lineText.includes('\\cite')) continue;
+            const commentIdx = lineText.search(/(?<!\\)%/);
+            const activeText = commentIdx >= 0 ? lineText.slice(0, commentIdx) : lineText;
+
+            citeRe.lastIndex = 0;
+            let m;
+            while ((m = citeRe.exec(activeText)) !== null) {
+                const startCh = m.index;
+                const endCh = m.index + m[0].length;
+                // カーソルや選択範囲がこの \cite{...} に重なっている間は生コードのまま編集可能（モードレス）
+                const cursorOverlaps =
+                    lineNo >= selFrom.line && lineNo <= selTo.line &&
+                    !(lineNo === selFrom.line && endCh < selFrom.ch) &&
+                    !(lineNo === selTo.line && startCh > selTo.ch);
+                if (cursorOverlaps) continue;
+
+                const optNote = m[1] ? m[1].trim() : '';
+                const keysStr = m[2];
+                const formatted = formatCitationKeys(keysStr);
+                const display = optNote
+                    ? formatted.text.replace(/\]$/, `, ${optNote}]`)
+                    : formatted.text;
+
+                const badge = document.createElement('span');
+                badge.className = `latex-cite-badge${formatted.resolved ? '' : ' unresolved'}`;
+                badge.textContent = display;
+                badge.title = `${m[0]}（クリックで編集）`;
+                const targetLine = lineNo;
+                const targetCh = startCh + 6;
+                badge.addEventListener('mousedown', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    editor.setCursor({ line: targetLine, ch: targetCh });
+                    editor.focus();
+                    refreshInlineCitationBadges();
+                });
+
+                const mark = editor.markText(
+                    { line: lineNo, ch: startCh },
+                    { line: lineNo, ch: endCh },
+                    { replacedWith: badge, atomic: true }
+                );
+                inlineCiteMarks.push(mark);
+            }
+        }
+    });
+}
 
 function clearLatexBlockDecorations(clearFolds = false) {
     if (!editor) return;
@@ -4807,7 +4973,10 @@ function scheduleLatexBlockDecorations(immediate = false) {
     if (immediate) {
         refreshLatexBlockDecorations(true);
     } else {
-        latexBlockDecorateTimer = setTimeout(() => refreshLatexBlockDecorations(false), 260);
+        latexBlockDecorateTimer = setTimeout(() => {
+            refreshLatexBlockDecorations(false);
+            refreshInlineCitationBadges();
+        }, 260);
     }
 }
 
@@ -4872,10 +5041,10 @@ function parseLatexBlocks(lines) {
             continue;
         }
         const rawText = lines.slice(i, endLine + 1).join('\n');
-        const capMatch = rawText.match(/\\caption(?:\[[^\]]*\])?\{([^}]*)\}/);
+        const capArg = extractBalancedBraceArg(rawText, /\\caption(?:\[[^\]]*\])?\{/);
         const lblMatch = rawText.match(/\\label\{([^}]*)\}/);
         const imgMatch = rawText.match(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]*)\}/);
-        const caption = capMatch ? capMatch[1].replace(/\\([_&#%$])/g, '$1').trim() : '';
+        const caption = capArg ? cleanCaptionForDisplay(capArg.content) : '';
         const label = lblMatch ? lblMatch[1].trim() : '';
         const imagePath = imgMatch ? imgMatch[2].trim() : '';
 
@@ -4915,27 +5084,99 @@ function findFoldMarkForRange(startLine, endLine) {
     return marks.find((m) => m.__latexBlockFold) || null;
 }
 
+function buildBlockBarElement(block, isFolded) {
+    const el = document.createElement(isFolded ? 'span' : 'div');
+    el.className = `${isFolded ? 'latex-block-folded-card' : 'latex-block-widget'} type-${block.type}`;
+
+    const info = document.createElement('div');
+    info.className = 'latex-block-widget-info';
+
+    if (block.type === 'figure' && block.imagePath && /\.(png|jpe?g|gif|webp|svg)$/i.test(block.imagePath)) {
+        const resolved = resolveProjectRelativeImagePath(block.imagePath);
+        if (resolved) {
+            const img = document.createElement('img');
+            img.className = 'latex-block-widget-thumb';
+            img.src = `/api/raw/${encodeFilePath(resolved)}`;
+            img.alt = '';
+            img.onerror = () => { img.style.display = 'none'; };
+            info.appendChild(img);
+        }
+    }
+
+    const icon = document.createElement('i');
+    icon.className = block.type === 'figure'
+        ? 'far fa-image'
+        : (block.type === 'table' ? 'fas fa-table' : 'fas fa-square-root-variable');
+    info.appendChild(icon);
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'latex-block-widget-title';
+    const typePrefix = block.type === 'figure' ? '図' : (block.type === 'table' ? '表' : '数式');
+    titleSpan.textContent = block.caption
+        ? `${typePrefix}: ${block.caption}`
+        : `${typePrefix} (${block.env})`;
+    info.appendChild(titleSpan);
+
+    const metaParts = [];
+    if (block.label) metaParts.push(block.label);
+    if (block.tableMeta) metaParts.push(block.tableMeta);
+    if (metaParts.length) {
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'latex-block-widget-meta';
+        metaSpan.textContent = metaParts.join(' · ');
+        info.appendChild(metaSpan);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'latex-block-widget-actions';
+
+    if (block.type === 'figure' || block.type === 'table') {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'latex-block-widget-btn';
+        editBtn.innerHTML = '<i class="fas fa-pen-to-square"></i> GUIで編集';
+        editBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (block.type === 'figure') openFigureGuiEditor(block.startLine, block.endLine);
+            else openTableGuiEditor(block.startLine, block.endLine);
+        });
+        actions.appendChild(editBtn);
+    }
+
+    const foldBtn = document.createElement('button');
+    foldBtn.type = 'button';
+    foldBtn.className = 'latex-block-widget-btn';
+    foldBtn.innerHTML = isFolded
+        ? '<i class="fas fa-chevron-down"></i> コード表示'
+        : '<i class="fas fa-chevron-up"></i> 畳む';
+    foldBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleLatexBlockFold(block);
+    });
+    actions.appendChild(foldBtn);
+
+    el.appendChild(info);
+    el.appendChild(actions);
+    return el;
+}
+
 function toggleLatexBlockFold(block) {
     if (!editor) return;
     const existing = findFoldMarkForRange(block.startLine, block.endLine);
     if (existing) {
         existing.clear();
         refreshLatexBlockDecorations(false);
+        refreshInlineCitationBadges();
         return;
     }
     const endText = editor.getLine(block.endLine) || '';
-    const pill = document.createElement('span');
-    pill.className = 'latex-block-collapsed-pill';
-    const labelText = block.caption || block.label || block.env;
-    pill.innerHTML = `<i class="fas fa-chevron-right"></i> ${escapeHtml(labelText)}（クリックでコード展開）`;
-    pill.addEventListener('click', () => {
-        mark.clear();
-        refreshLatexBlockDecorations(false);
-    });
+    const card = buildBlockBarElement(block, true);
     const mark = editor.markText(
         { line: block.startLine, ch: 0 },
         { line: block.endLine, ch: endText.length },
-        { collapsed: true, replacedWith: pill, clearOnEnter: false }
+        { collapsed: true, replacedWith: card, clearOnEnter: false }
     );
     mark.__latexBlockFold = true;
     latexBlockFoldMarks.set(getBlockFoldKey(block), mark);
@@ -4956,98 +5197,41 @@ function refreshLatexBlockDecorations(clearFolds = false) {
 
     editor.operation(() => {
         blocks.forEach((block) => {
+            const isFolded = Boolean(findFoldMarkForRange(block.startLine, block.endLine));
+            if (isFolded) {
+                // 畳み中は collapsed カード1枚のみ表示（上の重複バーを出さない）
+                return;
+            }
             const bgCls = `cm-latex-block-${block.type}`;
             for (let l = block.startLine; l <= block.endLine; l++) {
                 editor.addLineClass(l, 'background', bgCls);
                 latexBlockLineClasses.push({ line: l, cls: bgCls });
             }
-
-            const widget = document.createElement('div');
-            widget.className = `latex-block-widget type-${block.type}`;
-
-            const info = document.createElement('div');
-            info.className = 'latex-block-widget-info';
-
-            if (block.type === 'figure' && block.imagePath && /\.(png|jpe?g|gif|webp|svg)$/i.test(block.imagePath)) {
-                const resolved = resolveProjectRelativeImagePath(block.imagePath);
-                if (resolved) {
-                    const img = document.createElement('img');
-                    img.className = 'latex-block-widget-thumb';
-                    img.src = `/api/raw/${encodeFilePath(resolved)}`;
-                    img.alt = '';
-                    img.onerror = () => { img.style.display = 'none'; };
-                    info.appendChild(img);
-                }
-            }
-
-            const icon = document.createElement('i');
-            icon.className = block.type === 'figure'
-                ? 'far fa-image'
-                : (block.type === 'table' ? 'fas fa-table' : 'fas fa-square-root-variable');
-            info.appendChild(icon);
-
-            const titleSpan = document.createElement('span');
-            titleSpan.className = 'latex-block-widget-title';
-            const typePrefix = block.type === 'figure' ? '図' : (block.type === 'table' ? '表' : '数式');
-            titleSpan.textContent = block.caption
-                ? `${typePrefix}: ${block.caption}`
-                : `${typePrefix} (${block.env})`;
-            info.appendChild(titleSpan);
-
-            const metaParts = [];
-            if (block.label) metaParts.push(block.label);
-            if (block.tableMeta) metaParts.push(block.tableMeta);
-            if (metaParts.length) {
-                const metaSpan = document.createElement('span');
-                metaSpan.className = 'latex-block-widget-meta';
-                metaSpan.textContent = metaParts.join(' · ');
-                info.appendChild(metaSpan);
-            }
-
-            const actions = document.createElement('div');
-            actions.className = 'latex-block-widget-actions';
-
-            if (block.type === 'figure' || block.type === 'table') {
-                const editBtn = document.createElement('button');
-                editBtn.type = 'button';
-                editBtn.className = 'latex-block-widget-btn';
-                editBtn.innerHTML = '<i class="fas fa-pen-to-square"></i> GUIで編集';
-                editBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (block.type === 'figure') openFigureGuiEditor(block.startLine, block.endLine);
-                    else openTableGuiEditor(block.startLine, block.endLine);
-                });
-                actions.appendChild(editBtn);
-            }
-
-            const isFolded = Boolean(findFoldMarkForRange(block.startLine, block.endLine));
-            const foldBtn = document.createElement('button');
-            foldBtn.type = 'button';
-            foldBtn.className = 'latex-block-widget-btn';
-            foldBtn.innerHTML = isFolded
-                ? '<i class="fas fa-chevron-down"></i> 展開'
-                : '<i class="fas fa-chevron-up"></i> 畳む';
-            foldBtn.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                toggleLatexBlockFold(block);
-            });
-            actions.appendChild(foldBtn);
-
-            widget.appendChild(info);
-            widget.appendChild(actions);
-
+            const widget = buildBlockBarElement(block, false);
             const lw = editor.addLineWidget(block.startLine, widget, { above: true, coverGutter: false });
             latexBlockWidgets.push(lw);
         });
     });
 }
 
-// --- Figure GUI Re-editor ---
+// --- Figure GUI Re-editor (with real-time page-width preview) ---
 function onFigEditWidthSlider(val) {
+    const num = Number(val) || 0.8;
+    const pct = `${Math.round(num * 100)}%`;
     const label = document.getElementById('fig-edit-width-label');
-    if (label) label.textContent = `${Number(val).toFixed(2)}\\linewidth`;
+    if (label) label.textContent = `${num.toFixed(2)}\\linewidth (${pct})`;
+    const previewImg = document.getElementById('fig-edit-preview-img');
+    const previewBox = document.getElementById('fig-edit-preview-box');
+    if (previewImg) previewImg.style.width = pct;
+    if (previewBox) previewBox.style.width = pct;
+}
+
+function updateFigEditLiveCaption() {
+    const capEl = document.getElementById('fig-edit-live-caption');
+    const input = document.getElementById('fig-edit-caption');
+    if (!capEl || !input) return;
+    const text = cleanCaptionForDisplay(input.value);
+    capEl.textContent = text ? `図: ${text}` : '';
 }
 
 function openFigureGuiEditor(startLine, endLine) {
@@ -5056,7 +5240,7 @@ function openFigureGuiEditor(startLine, endLine) {
     const raw = lines.slice(startLine, endLine + 1).join('\n');
     const envMatch = raw.match(/\\begin\{(figure\*?)\}(?:\[([^\]]*)\])?/);
     const imgMatch = raw.match(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]*)\}/);
-    const capMatch = raw.match(/\\caption(?:\[[^\]]*\])?\{([^}]*)\}/);
+    const capArg = extractBalancedBraceArg(raw, /\\caption(?:\[[^\]]*\])?\{/);
     const lblMatch = raw.match(/\\label\{([^}]*)\}/);
     const allImgs = raw.match(/\\includegraphics/g) || [];
 
@@ -5072,7 +5256,7 @@ function openFigureGuiEditor(startLine, endLine) {
     const pos = envMatch && envMatch[2] ? envMatch[2].trim() : 'htbp';
     const imgOpts = imgMatch && imgMatch[1] ? imgMatch[1] : '';
     const imgPath = imgMatch ? imgMatch[2].trim() : '';
-    const caption = capMatch ? capMatch[1].replace(/\\([_&#%$])/g, '$1') : '';
+    const caption = capArg ? capArg.content : '';
     const label = lblMatch ? lblMatch[1].trim() : '';
 
     let widthVal = 0.8;
@@ -5084,7 +5268,6 @@ function openFigureGuiEditor(startLine, endLine) {
 
     document.getElementById('fig-edit-path').value = imgPath;
     document.getElementById('fig-edit-width-slider').value = String(widthVal);
-    onFigEditWidthSlider(widthVal);
     const posSelect = document.getElementById('fig-edit-pos');
     if (posSelect) {
         if (!Array.from(posSelect.options).some((o) => o.value === pos)) {
@@ -5095,23 +5278,31 @@ function openFigureGuiEditor(startLine, endLine) {
         }
         posSelect.value = pos;
     }
-    document.getElementById('fig-edit-caption').value = caption;
+    const capInput = document.getElementById('fig-edit-caption');
+    capInput.value = caption;
+    capInput.oninput = updateFigEditLiveCaption;
     document.getElementById('fig-edit-label').value = label;
 
-    const previewWrap = document.getElementById('fig-edit-preview-wrap');
     const previewImg = document.getElementById('fig-edit-preview-img');
+    const previewBox = document.getElementById('fig-edit-preview-box');
     if (imgPath && /\.(png|jpe?g|gif|webp|svg)$/i.test(imgPath)) {
         const resolved = resolveProjectRelativeImagePath(imgPath);
         if (resolved) {
             previewImg.src = `/api/raw/${encodeFilePath(resolved)}?t=${Date.now()}`;
-            previewWrap.style.display = 'flex';
+            previewImg.style.display = 'block';
+            previewBox.style.display = 'none';
         } else {
-            previewWrap.style.display = 'none';
+            previewImg.style.display = 'none';
+            previewBox.style.display = 'flex';
         }
     } else {
-        previewWrap.style.display = 'none';
+        previewImg.style.display = 'none';
+        previewBox.textContent = imgPath || '図プレビュー';
+        previewBox.style.display = 'flex';
     }
 
+    onFigEditWidthSlider(widthVal);
+    updateFigEditLiveCaption();
     document.getElementById('figure-edit-modal').style.display = 'block';
 }
 
@@ -5121,7 +5312,7 @@ function applyFigureGuiEdit() {
     const imgPath = (document.getElementById('fig-edit-path').value || '').trim();
     const widthVal = Number(document.getElementById('fig-edit-width-slider').value || 0.8).toFixed(2);
     const pos = (document.getElementById('fig-edit-pos').value || 'htbp').trim();
-    const caption = escapeLatexCaption((document.getElementById('fig-edit-caption').value || '').trim());
+    const caption = escapeLatexCaptionPreservingCommands((document.getElementById('fig-edit-caption').value || '').trim());
     const label = (document.getElementById('fig-edit-label').value || '').trim();
 
     let replacement = '';
@@ -5291,7 +5482,7 @@ function openTableGuiEditor(startLine, endLine) {
 function applyTableGuiEdit() {
     if (!activeGuiEditBlock || activeGuiEditBlock.type !== 'table' || !editor) return;
     const { env, startLine, endLine } = activeGuiEditBlock;
-    const caption = escapeLatexCaption((document.getElementById('tbl-edit-caption').value || '').trim());
+    const caption = escapeLatexCaptionPreservingCommands((document.getElementById('tbl-edit-caption').value || '').trim());
     const label = (document.getElementById('tbl-edit-label').value || '').trim();
     const pos = (document.getElementById('tbl-edit-pos').value || 'htbp').trim();
     const hasVlines = Boolean(document.getElementById('tbl-edit-vlines').checked);
