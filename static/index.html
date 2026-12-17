@@ -537,19 +537,23 @@
                         <button class="primary-btn" onclick="commitGitChanges()">コミット</button>
                     </div>
                     <div class="input-group git-push-area">
-                        <label>GitHub SSH</label>
-                        <pre id="git-ssh-instructions" class="git-ssh-instructions"></pre>
-                        <textarea id="git-ssh-public-key" rows="3" readonly placeholder="公開鍵は未生成です"></textarea>
-                        <div class="git-action-row">
-                            <button class="secondary-btn" onclick="generateGitSshKey()">SSH鍵を生成</button>
-                            <button class="secondary-btn" onclick="copyGitSshPublicKey()">公開鍵をコピー</button>
-                            <button class="secondary-btn" onclick="testGitSshConnection()">GitHub SSH接続を確認</button>
-                        </div>
                         <div class="git-action-row">
                             <button class="secondary-btn" onclick="pullGitChanges()">Pull</button>
                             <button class="primary-btn" onclick="pushGitChanges()">Push</button>
                             <button class="danger-btn" onclick="undoLastGitCommit()">直前コミットを取り消す</button>
                         </div>
+                        <details id="git-ssh-details" class="git-ssh-details">
+                            <summary id="git-ssh-summary">GitHub SSH 設定・接続確認</summary>
+                            <div class="git-ssh-body">
+                                <pre id="git-ssh-instructions" class="git-ssh-instructions"></pre>
+                                <textarea id="git-ssh-public-key" rows="2" readonly placeholder="公開鍵は未生成です"></textarea>
+                                <div class="git-action-row">
+                                    <button class="secondary-btn" onclick="generateGitSshKey()">SSH鍵を生成</button>
+                                    <button class="secondary-btn" onclick="copyGitSshPublicKey()">公開鍵をコピー</button>
+                                    <button class="secondary-btn" onclick="testGitSshConnection()">GitHub SSH接続を確認</button>
+                                </div>
+                            </div>
+                        </details>
                     </div>
                 </div>
                 <div id="git-log-container" class="git-log-container" style="display: none;">
@@ -719,6 +723,98 @@
             <span data-i18n="mobileCodex">Codex</span>
         </button>
     </nav>
+
+    <div id="figure-edit-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="figure-edit-title">
+        <div class="modal-content" style="max-width: 540px;">
+            <div class="modal-header">
+                <h2 id="figure-edit-title"><i class="far fa-image"></i> 図ブロックを GUI で編集</h2>
+                <span class="close" onclick="closeModal('figure-edit-modal')">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div id="fig-edit-preview-wrap" class="fig-edit-preview-wrap" style="display: none;">
+                    <img id="fig-edit-preview-img" alt="Figure preview">
+                </div>
+                <div class="input-group">
+                    <label>画像パス（\includegraphics）</label>
+                    <input type="text" id="fig-edit-path" placeholder="images/sample.png">
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 120px; gap: 10px; margin-top: 10px;">
+                    <div class="input-group">
+                        <label>表示幅: <strong id="fig-edit-width-label">0.80\linewidth</strong></label>
+                        <input type="range" id="fig-edit-width-slider" min="0.2" max="1.0" step="0.05" value="0.8" oninput="onFigEditWidthSlider(this.value)">
+                    </div>
+                    <div class="input-group">
+                        <label>配置指定</label>
+                        <select id="fig-edit-pos">
+                            <option value="htbp">htbp (自動)</option>
+                            <option value="tb">tb (上下)</option>
+                            <option value="t">t (ページ上)</option>
+                            <option value="b">b (ページ下)</option>
+                            <option value="h">h (ここ)</option>
+                            <option value="H">H (厳密固定)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="input-group" style="margin-top: 10px;">
+                    <label>キャプション（\caption）</label>
+                    <input type="text" id="fig-edit-caption" placeholder="図の説明を入力">
+                </div>
+                <div class="input-group" style="margin-top: 10px;">
+                    <label>ラベル（\label）</label>
+                    <input type="text" id="fig-edit-label" placeholder="fig:sample">
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+                    <button type="button" class="secondary-btn" onclick="closeModal('figure-edit-modal')">キャンセル</button>
+                    <button type="button" class="primary-btn" onclick="applyFigureGuiEdit()">エディタへ反映</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="table-edit-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="table-edit-title">
+        <div class="modal-content" style="width: min(780px, calc(100vw - 32px)); max-width: 780px;">
+            <div class="modal-header">
+                <h2 id="table-edit-title"><i class="fas fa-table"></i> 表ブロックを GUI で編集</h2>
+                <span class="close" onclick="closeModal('table-edit-modal')">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div style="display: grid; grid-template-columns: 1fr 180px 110px; gap: 8px;">
+                    <div class="input-group">
+                        <label>キャプション（\caption）</label>
+                        <input type="text" id="tbl-edit-caption" placeholder="表の説明を入力">
+                    </div>
+                    <div class="input-group">
+                        <label>ラベル（\label）</label>
+                        <input type="text" id="tbl-edit-label" placeholder="tab:sample">
+                    </div>
+                    <div class="input-group">
+                        <label>配置指定</label>
+                        <select id="tbl-edit-pos">
+                            <option value="htbp">htbp</option>
+                            <option value="tb">tb</option>
+                            <option value="t">t</option>
+                            <option value="b">b</option>
+                            <option value="H">H</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px;">
+                    <button type="button" class="secondary-btn" onclick="addTableEditRow()"><i class="fas fa-plus"></i> 行を追加</button>
+                    <button type="button" class="secondary-btn" onclick="removeTableEditRow()"><i class="fas fa-minus"></i> 末尾の行を削除</button>
+                    <button type="button" class="secondary-btn" onclick="addTableEditCol()"><i class="fas fa-plus"></i> 列を追加</button>
+                    <button type="button" class="secondary-btn" onclick="removeTableEditCol()"><i class="fas fa-minus"></i> 末尾の列を削除</button>
+                    <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; margin-left: auto;">
+                        <input type="checkbox" id="tbl-edit-vlines" checked> 縦罫線あり
+                    </label>
+                </div>
+                <div id="tbl-edit-grid-wrap" class="tbl-edit-grid-wrap"></div>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
+                    <button type="button" class="secondary-btn" onclick="closeModal('table-edit-modal')">キャンセル</button>
+                    <button type="button" class="primary-btn" onclick="applyTableGuiEdit()">エディタへ反映</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <div id="print-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="print-modal-title">
         <div class="modal-content" style="max-width: 520px;">

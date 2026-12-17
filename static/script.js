@@ -323,6 +323,7 @@ window.onload = () => {
     editor.on('change', () => {
         if (!currentFilePath) return;
         updateOutline();
+        scheduleLatexBlockDecorations();
         if (isMarkdownFile(currentFilePath)) {
             renderMarkdownPreview(editor.getValue());
         }
@@ -1134,6 +1135,7 @@ async function openFile(path) {
         setEditorContent(data.content);
         currentFilePath = path;
         restoreFileViewState(path);
+        scheduleLatexBlockDecorations(true);
         const currentFileEl = document.getElementById('current-file');
         currentFileEl.innerHTML = `<i class="${getFileIconClass(path)}"></i> <span>${path}</span>`;
         currentFileEl.title = path;
@@ -3074,6 +3076,9 @@ function showGitLog(message, isError = false) {
     container.style.display = 'block';
     content.textContent = message || '';
     content.classList.toggle('git-log-error', isError);
+    requestAnimationFrame(() => {
+        container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
 }
 
 function clearGitLog() {
@@ -3108,8 +3113,19 @@ async function loadGitSshStatus() {
 }
 
 function renderGitSshStatus(data) {
+    const hasKey = Boolean(data && data.public_key && data.public_key.trim());
     document.getElementById('git-ssh-instructions').textContent = data.instructions || '';
     document.getElementById('git-ssh-public-key').value = data.public_key || '';
+    const details = document.getElementById('git-ssh-details');
+    const summary = document.getElementById('git-ssh-summary');
+    if (summary) {
+        summary.textContent = hasKey
+            ? 'GitHub SSH 設定・接続確認（公開鍵あり・クリックで展開）'
+            : 'GitHub SSH 設定・接続確認（公開鍵未生成）';
+    }
+    if (details && !details.dataset.userToggled) {
+        details.open = !hasKey;
+    }
 }
 
 async function generateGitSshKey() {
@@ -4756,4 +4772,557 @@ function openPdfForDevicePrint() {
     }
     const url = `/pdf?file=${encodeURIComponent(pdf_path)}&t=${Date.now()}`;
     window.open(url, '_blank', 'noopener');
+}
+
+// ---------- Modeless LaTeX Block Placeholders, Folding & GUI Re-editing ----------
+let latexBlockWidgets = [];
+let latexBlockLineClasses = [];
+let latexBlockFoldMarks = new Map();
+let latexBlockDecorateTimer = null;
+let activeGuiEditBlock = null;
+let tableEditGridData = [];
+
+function clearLatexBlockDecorations(clearFolds = false) {
+    if (!editor) return;
+    editor.operation(() => {
+        latexBlockWidgets.forEach((w) => {
+            try { w.clear(); } catch (_) {}
+        });
+        latexBlockWidgets = [];
+        latexBlockLineClasses.forEach(({ line, cls }) => {
+            try { editor.removeLineClass(line, 'background', cls); } catch (_) {}
+        });
+        latexBlockLineClasses = [];
+        if (clearFolds) {
+            latexBlockFoldMarks.forEach((m) => {
+                try { m.clear(); } catch (_) {}
+            });
+            latexBlockFoldMarks.clear();
+        }
+    });
+}
+
+function scheduleLatexBlockDecorations(immediate = false) {
+    clearTimeout(latexBlockDecorateTimer);
+    if (immediate) {
+        refreshLatexBlockDecorations(true);
+    } else {
+        latexBlockDecorateTimer = setTimeout(() => refreshLatexBlockDecorations(false), 260);
+    }
+}
+
+function resolveProjectRelativeImagePath(texPath) {
+    if (!texPath || !currentFilePath) return '';
+    const cleaned = texPath.trim().replace(/^\.\//, '');
+    if (!cleaned) return '';
+    const dir = getCurrentFileDirectory();
+    if (!dir || dir === '.') return cleaned;
+    const parts = (dir + '/' + cleaned).split('/');
+    const stack = [];
+    for (const part of parts) {
+        if (!part || part === '.') continue;
+        if (part === '..') stack.pop();
+        else stack.push(part);
+    }
+    return stack.join('/');
+}
+
+function parseLatexBlocks(lines) {
+    const blocks = [];
+    const envTypeMap = {
+        figure: 'figure',
+        'figure*': 'figure',
+        table: 'table',
+        'table*': 'table',
+        equation: 'math',
+        'equation*': 'math',
+        align: 'math',
+        'align*': 'math',
+        gather: 'math',
+        'gather*': 'math'
+    };
+
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (trimmed.startsWith('%')) {
+            i++;
+            continue;
+        }
+        const beginMatch = line.match(/\\begin\{(figure\*?|table\*?|equation\*?|align\*?|gather\*?)\}(?:\[([^\]]*)\])?/);
+        if (!beginMatch) {
+            i++;
+            continue;
+        }
+        const env = beginMatch[1];
+        const pos = (beginMatch[2] || '').trim();
+        const type = envTypeMap[env];
+        const endToken = `\\end{${env}}`;
+        let endLine = -1;
+        for (let j = i; j < lines.length; j++) {
+            const candidate = lines[j].replace(/(?<!\\)%.*$/, '');
+            if (candidate.includes(endToken)) {
+                endLine = j;
+                break;
+            }
+        }
+        if (endLine === -1) {
+            i++;
+            continue;
+        }
+        const rawText = lines.slice(i, endLine + 1).join('\n');
+        const capMatch = rawText.match(/\\caption(?:\[[^\]]*\])?\{([^}]*)\}/);
+        const lblMatch = rawText.match(/\\label\{([^}]*)\}/);
+        const imgMatch = rawText.match(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]*)\}/);
+        const caption = capMatch ? capMatch[1].replace(/\\([_&#%$])/g, '$1').trim() : '';
+        const label = lblMatch ? lblMatch[1].trim() : '';
+        const imagePath = imgMatch ? imgMatch[2].trim() : '';
+
+        let tableMeta = '';
+        if (type === 'table') {
+            const parsedTbl = parseLatexTableBlock(rawText);
+            if (parsedTbl && parsedTbl.rows.length) {
+                const cols = Math.max(...parsedTbl.rows.map((r) => r.length));
+                tableMeta = `${parsedTbl.rows.length}行×${cols}列`;
+            }
+        }
+
+        blocks.push({
+            type,
+            env,
+            pos,
+            startLine: i,
+            endLine,
+            caption,
+            label,
+            imagePath,
+            tableMeta,
+            rawText
+        });
+        i = endLine + 1;
+    }
+    return blocks;
+}
+
+function getBlockFoldKey(block) {
+    return `${block.type}:${block.label || block.caption || block.startLine}`;
+}
+
+function findFoldMarkForRange(startLine, endLine) {
+    if (!editor) return null;
+    const marks = editor.findMarks({ line: startLine, ch: 0 }, { line: endLine, ch: 9999 });
+    return marks.find((m) => m.__latexBlockFold) || null;
+}
+
+function toggleLatexBlockFold(block) {
+    if (!editor) return;
+    const existing = findFoldMarkForRange(block.startLine, block.endLine);
+    if (existing) {
+        existing.clear();
+        refreshLatexBlockDecorations(false);
+        return;
+    }
+    const endText = editor.getLine(block.endLine) || '';
+    const pill = document.createElement('span');
+    pill.className = 'latex-block-collapsed-pill';
+    const labelText = block.caption || block.label || block.env;
+    pill.innerHTML = `<i class="fas fa-chevron-right"></i> ${escapeHtml(labelText)}（クリックでコード展開）`;
+    pill.addEventListener('click', () => {
+        mark.clear();
+        refreshLatexBlockDecorations(false);
+    });
+    const mark = editor.markText(
+        { line: block.startLine, ch: 0 },
+        { line: block.endLine, ch: endText.length },
+        { collapsed: true, replacedWith: pill, clearOnEnter: false }
+    );
+    mark.__latexBlockFold = true;
+    latexBlockFoldMarks.set(getBlockFoldKey(block), mark);
+    refreshLatexBlockDecorations(false);
+}
+
+function refreshLatexBlockDecorations(clearFolds = false) {
+    if (!editor) return;
+    clearLatexBlockDecorations(clearFolds);
+    if (!currentFilePath || !currentFilePath.endsWith('.tex') || editor.getOption('readOnly')) {
+        return;
+    }
+
+    const text = editor.getValue();
+    const lines = text.split('\n');
+    const blocks = parseLatexBlocks(lines);
+    if (!blocks.length) return;
+
+    editor.operation(() => {
+        blocks.forEach((block) => {
+            const bgCls = `cm-latex-block-${block.type}`;
+            for (let l = block.startLine; l <= block.endLine; l++) {
+                editor.addLineClass(l, 'background', bgCls);
+                latexBlockLineClasses.push({ line: l, cls: bgCls });
+            }
+
+            const widget = document.createElement('div');
+            widget.className = `latex-block-widget type-${block.type}`;
+
+            const info = document.createElement('div');
+            info.className = 'latex-block-widget-info';
+
+            if (block.type === 'figure' && block.imagePath && /\.(png|jpe?g|gif|webp|svg)$/i.test(block.imagePath)) {
+                const resolved = resolveProjectRelativeImagePath(block.imagePath);
+                if (resolved) {
+                    const img = document.createElement('img');
+                    img.className = 'latex-block-widget-thumb';
+                    img.src = `/api/raw/${encodeFilePath(resolved)}`;
+                    img.alt = '';
+                    img.onerror = () => { img.style.display = 'none'; };
+                    info.appendChild(img);
+                }
+            }
+
+            const icon = document.createElement('i');
+            icon.className = block.type === 'figure'
+                ? 'far fa-image'
+                : (block.type === 'table' ? 'fas fa-table' : 'fas fa-square-root-variable');
+            info.appendChild(icon);
+
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'latex-block-widget-title';
+            const typePrefix = block.type === 'figure' ? '図' : (block.type === 'table' ? '表' : '数式');
+            titleSpan.textContent = block.caption
+                ? `${typePrefix}: ${block.caption}`
+                : `${typePrefix} (${block.env})`;
+            info.appendChild(titleSpan);
+
+            const metaParts = [];
+            if (block.label) metaParts.push(block.label);
+            if (block.tableMeta) metaParts.push(block.tableMeta);
+            if (metaParts.length) {
+                const metaSpan = document.createElement('span');
+                metaSpan.className = 'latex-block-widget-meta';
+                metaSpan.textContent = metaParts.join(' · ');
+                info.appendChild(metaSpan);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'latex-block-widget-actions';
+
+            if (block.type === 'figure' || block.type === 'table') {
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'latex-block-widget-btn';
+                editBtn.innerHTML = '<i class="fas fa-pen-to-square"></i> GUIで編集';
+                editBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (block.type === 'figure') openFigureGuiEditor(block.startLine, block.endLine);
+                    else openTableGuiEditor(block.startLine, block.endLine);
+                });
+                actions.appendChild(editBtn);
+            }
+
+            const isFolded = Boolean(findFoldMarkForRange(block.startLine, block.endLine));
+            const foldBtn = document.createElement('button');
+            foldBtn.type = 'button';
+            foldBtn.className = 'latex-block-widget-btn';
+            foldBtn.innerHTML = isFolded
+                ? '<i class="fas fa-chevron-down"></i> 展開'
+                : '<i class="fas fa-chevron-up"></i> 畳む';
+            foldBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleLatexBlockFold(block);
+            });
+            actions.appendChild(foldBtn);
+
+            widget.appendChild(info);
+            widget.appendChild(actions);
+
+            const lw = editor.addLineWidget(block.startLine, widget, { above: true, coverGutter: false });
+            latexBlockWidgets.push(lw);
+        });
+    });
+}
+
+// --- Figure GUI Re-editor ---
+function onFigEditWidthSlider(val) {
+    const label = document.getElementById('fig-edit-width-label');
+    if (label) label.textContent = `${Number(val).toFixed(2)}\\linewidth`;
+}
+
+function openFigureGuiEditor(startLine, endLine) {
+    if (!editor) return;
+    const lines = editor.getValue().split('\n');
+    const raw = lines.slice(startLine, endLine + 1).join('\n');
+    const envMatch = raw.match(/\\begin\{(figure\*?)\}(?:\[([^\]]*)\])?/);
+    const imgMatch = raw.match(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]*)\}/);
+    const capMatch = raw.match(/\\caption(?:\[[^\]]*\])?\{([^}]*)\}/);
+    const lblMatch = raw.match(/\\label\{([^}]*)\}/);
+    const allImgs = raw.match(/\\includegraphics/g) || [];
+
+    activeGuiEditBlock = {
+        type: 'figure',
+        env: envMatch ? envMatch[1] : 'figure',
+        startLine,
+        endLine,
+        raw,
+        isMultiImage: allImgs.length > 1
+    };
+
+    const pos = envMatch && envMatch[2] ? envMatch[2].trim() : 'htbp';
+    const imgOpts = imgMatch && imgMatch[1] ? imgMatch[1] : '';
+    const imgPath = imgMatch ? imgMatch[2].trim() : '';
+    const caption = capMatch ? capMatch[1].replace(/\\([_&#%$])/g, '$1') : '';
+    const label = lblMatch ? lblMatch[1].trim() : '';
+
+    let widthVal = 0.8;
+    const wMatch = imgOpts.match(/width\s*=\s*([0-9.]+)?\\(?:linewidth|textwidth|columnwidth)/);
+    if (wMatch) {
+        widthVal = wMatch[1] ? parseFloat(wMatch[1]) : 1.0;
+        widthVal = Math.min(1.0, Math.max(0.2, Math.round(widthVal * 20) / 20));
+    }
+
+    document.getElementById('fig-edit-path').value = imgPath;
+    document.getElementById('fig-edit-width-slider').value = String(widthVal);
+    onFigEditWidthSlider(widthVal);
+    const posSelect = document.getElementById('fig-edit-pos');
+    if (posSelect) {
+        if (!Array.from(posSelect.options).some((o) => o.value === pos)) {
+            const opt = document.createElement('option');
+            opt.value = pos;
+            opt.textContent = pos;
+            posSelect.appendChild(opt);
+        }
+        posSelect.value = pos;
+    }
+    document.getElementById('fig-edit-caption').value = caption;
+    document.getElementById('fig-edit-label').value = label;
+
+    const previewWrap = document.getElementById('fig-edit-preview-wrap');
+    const previewImg = document.getElementById('fig-edit-preview-img');
+    if (imgPath && /\.(png|jpe?g|gif|webp|svg)$/i.test(imgPath)) {
+        const resolved = resolveProjectRelativeImagePath(imgPath);
+        if (resolved) {
+            previewImg.src = `/api/raw/${encodeFilePath(resolved)}?t=${Date.now()}`;
+            previewWrap.style.display = 'flex';
+        } else {
+            previewWrap.style.display = 'none';
+        }
+    } else {
+        previewWrap.style.display = 'none';
+    }
+
+    document.getElementById('figure-edit-modal').style.display = 'block';
+}
+
+function applyFigureGuiEdit() {
+    if (!activeGuiEditBlock || activeGuiEditBlock.type !== 'figure' || !editor) return;
+    const { env, startLine, endLine, raw, isMultiImage } = activeGuiEditBlock;
+    const imgPath = (document.getElementById('fig-edit-path').value || '').trim();
+    const widthVal = Number(document.getElementById('fig-edit-width-slider').value || 0.8).toFixed(2);
+    const pos = (document.getElementById('fig-edit-pos').value || 'htbp').trim();
+    const caption = escapeLatexCaption((document.getElementById('fig-edit-caption').value || '').trim());
+    const label = (document.getElementById('fig-edit-label').value || '').trim();
+
+    let replacement = '';
+    if (isMultiImage) {
+        replacement = raw;
+        replacement = replacement.replace(
+            /\\begin\{(figure\*?)\}(?:\[[^\]]*\])?/,
+            `\\begin{$1}[${pos}]`
+        );
+        if (imgPath) {
+            replacement = replacement.replace(
+                /(\\includegraphics(?:\[[^\]]*\])?\{)[^}]*(\})/,
+                `$1${imgPath}$2`
+            );
+        }
+        if (caption) {
+            replacement = replacement.replace(/\\caption(?:\[[^\]]*\])?\{[^}]*\}/, `\\caption{${caption}}`);
+        }
+        if (label) {
+            replacement = replacement.replace(/\\label\{[^}]*\}/, `\\label{${label}}`);
+        }
+    } else {
+        const widthExpr = widthVal === '1.00' ? '\\linewidth' : `${widthVal}\\linewidth`;
+        const linesOut = [
+            `\\begin{${env}}[${pos}]`,
+            `    \\centering`,
+            `    \\includegraphics[width=${widthExpr},height=0.75\\textheight,keepaspectratio]{${imgPath}}`
+        ];
+        if (caption) linesOut.push(`    \\caption{${caption}}`);
+        if (label) linesOut.push(`    \\label{${label}}`);
+        linesOut.push(`\\end{${env}}`);
+        replacement = linesOut.join('\n');
+    }
+
+    const foldMark = findFoldMarkForRange(startLine, endLine);
+    if (foldMark) foldMark.clear();
+    const endLineText = editor.getLine(endLine) || '';
+    editor.getDoc().replaceRange(
+        replacement,
+        { line: startLine, ch: 0 },
+        { line: endLine, ch: endLineText.length }
+    );
+    closeModal('figure-edit-modal');
+    scheduleLatexBlockDecorations(true);
+    editor.focus();
+}
+
+// --- Table GUI Re-editor ---
+function parseLatexTableBlock(raw) {
+    const envMatch = raw.match(/\\begin\{(table\*?)\}(?:\[([^\]]*)\])?/);
+    const capMatch = raw.match(/\\caption(?:\[[^\]]*\])?\{([^}]*)\}/);
+    const lblMatch = raw.match(/\\label\{([^}]*)\}/);
+    const tabMatch = raw.match(/\\begin\{tabular\}\{([^}]*)\}([\s\S]*?)\\end\{tabular\}/);
+    const colSpec = tabMatch ? tabMatch[1].trim() : '|c|c|';
+    const body = tabMatch ? tabMatch[2] : '';
+
+    const cleanedBody = body
+        .replace(/(?<!\\)%[^\n]*/g, '')
+        .replace(/\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})/g, '');
+    const rawRows = cleanedBody
+        .split(/\\\\(?:\[[^\]]*\])?/)
+        .map((r) => r.trim())
+        .filter((r) => r.length > 0);
+
+    const rows = rawRows.map((rowStr) =>
+        rowStr.split(/(?<!\\)&/).map((cell) => cell.trim())
+    );
+    if (!rows.length) {
+        rows.push(['項目1', '項目2'], ['値1', '値2']);
+    }
+    const maxCols = Math.max(1, ...rows.map((r) => r.length));
+    rows.forEach((r) => {
+        while (r.length < maxCols) r.push('');
+    });
+
+    return {
+        env: envMatch ? envMatch[1] : 'table',
+        pos: envMatch && envMatch[2] ? envMatch[2].trim() : 'htbp',
+        caption: capMatch ? capMatch[1].replace(/\\([_&#%$])/g, '$1') : '',
+        label: lblMatch ? lblMatch[1].trim() : '',
+        colSpec,
+        hasVlines: colSpec.includes('|'),
+        rows
+    };
+}
+
+function renderTableEditGrid() {
+    const wrap = document.getElementById('tbl-edit-grid-wrap');
+    if (!wrap) return;
+    const table = document.createElement('table');
+    table.className = 'tbl-edit-grid';
+    tableEditGridData.forEach((row, rIdx) => {
+        const tr = document.createElement('tr');
+        row.forEach((cellVal, cIdx) => {
+            const td = document.createElement('td');
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = cellVal;
+            input.placeholder = rIdx === 0 ? `見出し${cIdx + 1}` : '';
+            input.addEventListener('input', (e) => {
+                tableEditGridData[rIdx][cIdx] = e.target.value;
+            });
+            td.appendChild(input);
+            tr.appendChild(td);
+        });
+        table.appendChild(tr);
+    });
+    wrap.innerHTML = '';
+    wrap.appendChild(table);
+}
+
+function addTableEditRow() {
+    const cols = tableEditGridData.length ? tableEditGridData[0].length : 2;
+    tableEditGridData.push(Array(cols).fill(''));
+    renderTableEditGrid();
+}
+
+function removeTableEditRow() {
+    if (tableEditGridData.length <= 1) return;
+    tableEditGridData.pop();
+    renderTableEditGrid();
+}
+
+function addTableEditCol() {
+    if (!tableEditGridData.length) tableEditGridData = [['', '']];
+    else tableEditGridData.forEach((r) => r.push(''));
+    renderTableEditGrid();
+}
+
+function removeTableEditCol() {
+    if (!tableEditGridData.length || tableEditGridData[0].length <= 1) return;
+    tableEditGridData.forEach((r) => r.pop());
+    renderTableEditGrid();
+}
+
+function openTableGuiEditor(startLine, endLine) {
+    if (!editor) return;
+    const lines = editor.getValue().split('\n');
+    const raw = lines.slice(startLine, endLine + 1).join('\n');
+    const parsed = parseLatexTableBlock(raw);
+
+    activeGuiEditBlock = {
+        type: 'table',
+        env: parsed.env,
+        startLine,
+        endLine
+    };
+    tableEditGridData = parsed.rows.map((r) => [...r]);
+
+    document.getElementById('tbl-edit-caption').value = parsed.caption;
+    document.getElementById('tbl-edit-label').value = parsed.label;
+    const posSelect = document.getElementById('tbl-edit-pos');
+    if (posSelect) {
+        if (!Array.from(posSelect.options).some((o) => o.value === parsed.pos)) {
+            const opt = document.createElement('option');
+            opt.value = parsed.pos;
+            opt.textContent = parsed.pos;
+            posSelect.appendChild(opt);
+        }
+        posSelect.value = parsed.pos;
+    }
+    document.getElementById('tbl-edit-vlines').checked = parsed.hasVlines;
+    renderTableEditGrid();
+    document.getElementById('table-edit-modal').style.display = 'block';
+}
+
+function applyTableGuiEdit() {
+    if (!activeGuiEditBlock || activeGuiEditBlock.type !== 'table' || !editor) return;
+    const { env, startLine, endLine } = activeGuiEditBlock;
+    const caption = escapeLatexCaption((document.getElementById('tbl-edit-caption').value || '').trim());
+    const label = (document.getElementById('tbl-edit-label').value || '').trim();
+    const pos = (document.getElementById('tbl-edit-pos').value || 'htbp').trim();
+    const hasVlines = Boolean(document.getElementById('tbl-edit-vlines').checked);
+
+    const cols = tableEditGridData.length ? tableEditGridData[0].length : 2;
+    const colSpec = hasVlines ? `|${Array(cols).fill('c').join('|')}|` : Array(cols).fill('c').join('');
+
+    const out = [`\\begin{${env}}[${pos}]`, '    \\centering'];
+    if (caption) out.push(`    \\caption{${caption}}`);
+    if (label) out.push(`    \\label{${label}}`);
+    out.push(`    \\begin{tabular}{${colSpec}}`);
+    out.push('        \\hline');
+    tableEditGridData.forEach((row, idx) => {
+        const rowLine = row.map((c) => (c || '').trim()).join(' & ');
+        out.push(`        ${rowLine} \\\\`);
+        if (idx === 0 || idx === tableEditGridData.length - 1) {
+            out.push('        \\hline');
+        }
+    });
+    out.push('    \\end{tabular}');
+    out.push(`\\end{${env}}`);
+
+    const foldMark = findFoldMarkForRange(startLine, endLine);
+    if (foldMark) foldMark.clear();
+    const endLineText = editor.getLine(endLine) || '';
+    editor.getDoc().replaceRange(
+        out.join('\n'),
+        { line: startLine, ch: 0 },
+        { line: endLine, ch: endLineText.length }
+    );
+    closeModal('table-edit-modal');
+    scheduleLatexBlockDecorations(true);
+    editor.focus();
 }
